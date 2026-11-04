@@ -1,0 +1,180 @@
+<!--
+  File: Help.html
+  Version: v3.4.2
+  Revision date: 2026-11-03
+  Changes (last 3 update days):
+    2026-11-03 — Admin Guide: Embedding (Admin ▸ Embed Codes with ?embed=1 only, since
+                 longer addresses break under Securly; what to do when a frame won't
+                 load).
+    2026-10-28 — Teacher Guide: "Runs on" (every day, or only certain weekdays).
+    2026-10-27 — "My Profile" wording; Admin Guide covers the All Announcements
+                 table, demo announcement menu items, and Import from SharePoint.
+-->
+
+<!-- ============================ TEACHER GUIDE ============================ -->
+<template id="help-teacher">
+  <h2>Teacher Guide</h2>
+
+  <div class="help-callout" data-for-state="needsProfile">
+    <strong>First step: add your name.</strong> Open <em>My Profile</em> and save your display name
+    (for example, “Ms. Todorovic”). An admin will then approve your account for posting.
+  </div>
+  <div class="help-callout" data-for-state="pending">
+    <strong>Your account is waiting for approval.</strong> An admin will approve it soon. Until then you can read
+    Today's Announcements and the Broadcast Script, but posting is locked. Questions? See John Moss in Room 403.
+  </div>
+  <div class="help-callout help-callout-ok" data-for-state="approved">
+    <strong>You're approved to post.</strong> Everything below is available to you.
+  </div>
+
+  <h3>Getting started</h3>
+  <ul>
+    <li>Sign in with your <strong>@vbschools.com</strong> Google account — there's no separate password.</li>
+    <li>Open <em>My Profile</em> and save your <strong>display name</strong>. It appears on your announcements
+      and in the Broadcast Script instead of your email.</li>
+    <li>New teachers are approved by an admin. Your status shows on My Profile:
+      <em>Profile needed</em>, <em>Waiting for approval</em>, or <em>Approved</em>.</li>
+    <li>Anyone can read <em>Today's Announcements</em> and the <em>Broadcast Script</em> — no approval needed.</li>
+  </ul>
+
+  <h3>Posting an announcement</h3>
+  <ul>
+    <li>Go to <em>Post Announcement</em>. Title, Body, Start, and End are required.</li>
+    <li><strong>Start and End</strong> are the first and last days it runs. A one-day announcement uses the same date for both.</li>
+    <li><strong>Runs on</strong>: leave it on <em>Every day from Start to End</em>, or choose <em>Only on certain days</em> and tick
+      the weekdays (for example, Mon and Wed for a club that meets those days). It then appears only on those days.</li>
+    <li><strong>Body</strong> supports bold, italic, underline, lists, and links. Pasted text (from Google Docs, Word, email,
+      or the web) is cleaned up automatically, and ALL-CAPS text is changed to normal capitalization.</li>
+    <li><strong>Broadcast Notes</strong> are a short message to the news crew. They're never read on air or shown to students.</li>
+    <li>You can attach one image or short video (about 20 MB max).</li>
+    <li>Please proofread — announcements are read exactly as written.</li>
+  </ul>
+
+  <h3>When will it be read?</h3>
+  <ul>
+    <li>Announcements run on Channel 21 at 7:20 AM and are simulcast over the PA.</li>
+    <li>Every announcement is read on its <strong>first day</strong>, its <strong>last day</strong>, and the
+      <strong>day before it ends</strong>. Longer-running announcements are also read about every third day.</li>
+    <li>Announcements set to <strong>certain days</strong> are read on every one of those days.</li>
+    <li>Up to 12 are read each day; extras that aren't first, last, or next-to-last day may be skipped for time.</li>
+    <li>Last-minute announcement? Drop it by the news studio in Room 403.</li>
+    <li>Club meetings aren't posted here: sponsors schedule them in the Club Calendar Sponsor Console, and today's
+      meetings appear automatically at the top of Today's Announcements and in the Broadcast Script.</li>
+  </ul>
+
+  <h3>Changing or removing your announcements</h3>
+  <ul>
+    <li>Open <em>My Profile ▸ My Announcements</em>, then use <em>Edit</em> or <em>Delete</em>.</li>
+    <li>News anchors may fix typos in announcements running today.</li>
+  </ul>
+</template>
+
+<!-- ========================== NEWS ANCHOR GUIDE ========================== -->
+<template id="help-anchor">
+  <h2>News Anchor Guide</h2>
+
+  <h3>Before the broadcast</h3>
+  <ul>
+    <li>Open <em>Broadcast Script</em>. Click <strong>Maximize</strong> to fill the screen, and use
+      <strong>A−</strong> / <strong>A+</strong> to set a comfortable text size. Press <strong>Esc</strong> to exit.</li>
+    <li>Read through the whole script once before going live.</li>
+  </ul>
+
+  <h3>Reading the script</h3>
+  <ol>
+    <li><strong>Opening</strong> — the greeting, today's date, and whether it's an A-Day or B-Day.
+      If it says “____-Day,” check the rotation calendar linked in the yellow note.</li>
+    <li><strong>Sunny's Thought of the Day</strong> — read the quote and who said it.</li>
+    <li><strong>Today's Club Meetings</strong> — read the Lunch meetings, then the After School meetings, with their rooms.</li>
+    <li><strong>Announcements</strong> — read each title, then the text below it.</li>
+    <li><strong>Closing</strong> — fill in your names: “I'm ___ and I'm ___.”</li>
+  </ol>
+
+  <h3>The colored tags</h3>
+  <ul>
+    <li><span class="tier-badge tier-1">Must Read</span> First or last day. Always read.</li>
+    <li><span class="tier-badge tier-2">Ends Tomorrow</span> Next-to-last day. Always read.</li>
+    <li><span class="tier-badge tier-3">In Rotation</span> Long-running; today is its turn. Read if there's time.</li>
+    <li><span class="tier-badge tier-4">If Time Allows</span> Read only if time remains.</li>
+  </ul>
+  <p>Short on time? Read every Must Read and Ends Tomorrow, then continue down the list until time runs out.</p>
+
+  <h3>Notes from teachers</h3>
+  <ul>
+    <li>Yellow <strong>“Note to the news crew”</strong> / Anchor Notes are messages for you. <strong>Don't read them on air.</strong></li>
+  </ul>
+
+  <h3>Fixing a typo</h3>
+  <ul>
+    <li>Click <em>Edit</em> on an announcement running today. You can change the title, body, and notes —
+      not the dates. Changes are saved for everyone and recorded.</li>
+  </ul>
+</template>
+
+<!-- ============================= ADMIN GUIDE ============================= -->
+<template id="help-admin">
+  <h2>Admin Guide</h2>
+
+  <h3>Approving teachers</h3>
+  <ul>
+    <li><em>Admin ▸ Staff Access</em> lists teachers <strong>waiting for approval</strong>; the red number on the Admin menu
+      shows how many. Click <em>Approve</em>, or <em>Revoke</em> to take posting away (they can still read).</li>
+    <li><em>Approve someone by email</em> approves a teacher before they sign in; they'll just add their name.</li>
+    <li>Admins are always approved.</li>
+  </ul>
+
+  <h3>Admins and announcements</h3>
+  <ul>
+    <li><em>Admin ▸ Manage Admins</em> adds or removes admins. You can't remove yourself or the last admin.</li>
+    <li><em>Admin ▸ All Announcements</em> lists every announcement in a table with its dates, who posted it, and whether it's
+      running today, upcoming, or expired. Use <em>Edit</em> / <em>Delete</em> on a row, or tick several rows (or <em>Select all</em>)
+      and click <em>Delete selected</em>.</li>
+    <li><em>Admin ▸ Import from SharePoint</em> brings in announcements from the Announcements v2 SharePoint list. Export the
+      list to CSV (with the <strong>ID</strong> and <strong>Created By</strong> columns showing, filtered to End ≥ today), choose
+      the file, check the preview, then click <em>Import</em>. Matching uses SharePoint's ID, so edits there update the same
+      announcement here; SharePoint's version wins, announcements deleted here stay deleted, and imports never delete anything.</li>
+    <li><em>Admin ▸ Disable / Enable Demo Announcements</em> hides or shows the sample announcements (IDs starting TEST- or IMPORT-)
+      everywhere, including the Google Docs. <em>Admin ▸ Refresh Demo Announcements</em> moves their dates so they line up with today.
+      Real announcements are never changed.</li>
+    <li>News anchors are the student emails on the <strong>Anchors</strong> tab of the spreadsheet.</li>
+  </ul>
+
+  <h3>Viewing as</h3>
+  <ul>
+    <li>Use <strong>Viewing as</strong> in the header to preview the app as a <em>Student</em>, <em>News Anchor</em>,
+      <em>Teacher (approved)</em>, <em>Teacher (not yet approved)</em>, or a specific teacher.</li>
+    <li>Previews show exactly what that person sees. In the teacher previews you are the teacher, so anything you post is real.</li>
+    <li><em>Return to myself</em> (or reloading the page) ends it. Everything is recorded in the Log tab.</li>
+  </ul>
+
+  <h3>Embedding (Google Sites, Canvas)</h3>
+  <ul>
+    <li><em>Admin ▸ Embed Codes</em> builds copy-ready code for a Canvas page or a Google Site. Choose the frame height,
+      then click <em>Copy</em>.</li>
+    <li>Embed addresses end in <strong>?embed=1</strong> and nothing more. Longer addresses (extra options such as
+      <code>&amp;view=</code>) break under Securly with "too many redirects," so embedded pages always open on
+      Today's Announcements.</li>
+    <li>Embedded, the app has no title bar and blends into the page. Staff and anchors also get an
+      <em>Open the full app ↗</em> link; students see Today's Announcements as usual. Embedded page views aren't logged as sign-ins.</li>
+    <li>The live address comes from <code>WEB_APP_URL</code> in Config.gs. Use the <strong>/exec</strong> address
+      (the Workspace form, <code>…/a/macros/vbschools.com/s/…/exec</code>), never <strong>/dev</strong>.</li>
+    <li><strong>"Refused to connect"</strong> in a frame means the person isn't signed in to Google in that browser;
+      a <strong>blank frame</strong> can mean the browser (or the Canvas Student phone app) blocks Google's cookies inside other
+      sites. In both cases the <em>open in a new tab</em> link under the Canvas frame works.</li>
+    <li>Maximize on the Broadcast Script only fills the frame, not the whole screen, when embedded.</li>
+  </ul>
+
+  <h3>Behind the scenes (Apps Script editor)</h3>
+  <ul>
+    <li><code>showFileVersions</code> — checks every file's version.</li>
+    <li><code>setupStaffAccess</code> — one-time approval setup (safe to re-run).</li>
+    <li><code>setupAnnouncementDocs</code>, <code>rebuildAnnouncementDocs</code>, <code>showAnnouncementDocLinks</code> —
+      the Google Docs copies for students and anchors (they rebuild each morning and after changes).</li>
+    <li><code>testABDay</code> — checks today's A/B day and Thought of the Day.</li>
+    <li><code>testClubMeetings</code> — shows today's club meetings as the app will list them (from the Sponsor Console's calendar).</li>
+    <li><code>previewSunnysThoughtsDates</code>, <code>assignSunnysThoughtsDates</code> — re-date the Sunny's Thoughts tab.</li>
+    <li><code>previewTestDates</code>, <code>refreshTestDates</code> — move the sample announcements (IDs starting TEST- or IMPORT-)
+      so they line up with today. Real announcements are never changed.</li>
+    <li>The <strong>Log</strong> tab records sign-ins and every change; clear old rows now and then.</li>
+  </ul>
+</template>

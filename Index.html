@@ -1,0 +1,88 @@
+<!--
+  File: Index.html
+  Version: v3.6.3
+  Revision date: 2026-11-03
+  Changes (last 3 update days):
+    2026-11-03 — Embed mode (?embed=1 adds the "embed" class to the page), the starting
+                 page (?view=), and the live /exec address passed to the app. The
+                 site banner is skipped (instead of failing) if SITE_BANNER_TEXT is
+                 missing from Config.gs.
+    2026-10-27 — Site banner (Config.gs → SITE_BANNER_TEXT), built on the server.
+    2026-10-22 — Startup check (explains a failed start instead of "Loading…" forever);
+                 includes Help.html.
+-->
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <script>
+    // Startup check. JavaScript.html sets __acScriptLoaded when the whole
+    // file has loaded and __acStarted once the app has drawn the page.
+    window.__acErrors = [];
+    window.addEventListener('error', function (e) {
+      window.__acErrors.push((e.message || 'Script error') + (e.lineno ? ' (line ' + e.lineno + ')' : ''));
+    });
+    setTimeout(function () {
+      if (window.__acStarted) return;
+      var root = document.getElementById('viewRoot');
+      if (!root) return;
+      var why = !window.__acScriptLoaded
+        ? 'The page code did not load. Most likely JavaScript.html (or Help.html) is incomplete in the Apps Script project: ' +
+          're-copy the whole file, select everything in the editor, paste, and save.'
+        : 'The server did not answer. Reload the page; if this keeps happening, check Executions in the Apps Script editor.';
+      var errs = window.__acErrors.length ? '<br><br>Details: ' + window.__acErrors.join('; ').replace(/</g, '&lt;') : '';
+      root.innerHTML = '<div style="max-width:760px;margin:30px auto;padding:14px 16px;border:1px solid #f3c6c2;' +
+        'background:#fbe9e7;color:#b3261e;border-radius:6px;font:14px/1.5 sans-serif;">' +
+        '<strong>Announcements Central didn\'t start.</strong><br>' + why + errs + '</div>';
+    }, 20000);
+  </script>
+  <meta charset="utf-8">
+  <?!= include('Stylesheet'); ?>
+</head>
+<body class="<?= embed ? 'embed' : '' ?>">
+  <? var bannerText = (typeof SITE_BANNER_TEXT !== 'undefined') ? SITE_BANNER_TEXT : ''; ?>
+  <? if (bannerText) { ?>
+  <div class="site-banner" role="status"><?= bannerText ?></div>
+  <? } ?>
+
+  <div class="app-header">
+    <h1>Salem High School — Announcements Central</h1>
+    <div class="header-right">
+      <div class="identity" id="identityLabel">Loading&hellip;</div>
+      <div class="viewas" id="viewAsSlot"></div>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabBar" style="display:none;"></div>
+  <div class="viewas-banner" id="viewAsBanner" style="display:none;"></div>
+
+  <div id="viewRoot">
+    <div class="loading-spinner" id="initialLoading">Loading Announcements Central&hellip;</div>
+  </div>
+
+  <script>
+    // Injected from Config.gs so the client and server never drift apart.
+    var AUTO_REFRESH_MS_CLIENT = <?= AUTO_REFRESH_MS ?>;
+    // From the URL: ?view=<page> opens that page first (if this person has it).
+    var START_VIEW = '<?= startView ?>';
+    var EMBED_MODE = <?= embed ? 'true' : 'false' ?>;
+    // The live /exec address (Config.gs → WEB_APP_URL), for "Open the full app".
+    var LIVE_URL = '<?= liveUrl ?>';
+  </script>
+
+  <!-- Edit modal (shared by all views) -->
+  <div class="modal-overlay" id="editModalOverlay">
+    <div class="modal">
+      <h2 id="editModalTitle">Edit Announcement</h2>
+      <div id="editModalBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="editModalCancel">Cancel</button>
+        <button class="btn btn-primary" id="editModalSave">Save Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <?!= include('Help'); ?>
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

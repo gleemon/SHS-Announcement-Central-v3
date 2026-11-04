@@ -1,0 +1,2132 @@
+<!--
+  File: JavaScript.html
+  Version: v3.7.4
+  Revision date: 2026-11-03
+  Changes (last 3 update days):
+    2026-11-03 — Broadcast Script: every Sunny's Thought dated today is shown; crew note
+                 when none is. Embed mode: ?view=<page> opens that page first; staff and
+                 anchors get an "Open the full app ↗" link. Admin ▸ Embed Codes builds
+                 Canvas and Google Sites code with Copy buttons, using only ?embed=1
+                 (longer addresses break under Securly).
+    2026-10-28 — "Runs on" certain weekdays (Post and edit forms; days shown in lists
+                 and the script); General Notes: Devos bullet, in-app links.
+    2026-10-27 — Import from SharePoint; All Announcements table with bulk delete; demo
+                 menu items; My Profile ▾ menu; approval-off note.
+-->
+<script>
+/* ============================================================
+   Announcements Central — Client Application
+   ============================================================ */
+
+var STATE = {
+  role: null,
+  activeTab: null,
+  refreshTimer: null,
+  renderToken: 0   // bumps on every tab switch; stale responses are ignored
+};
+
+/** True if a response belongs to the tab render that is still on screen. */
+function isCurrentRender(token) {
+  return token === STATE.renderToken;
+}
+
+/* ---------- Button processing state ----------
+   Wrap any button action: the button dims, is disabled, and shows a
+   spinner immediately; when the action's promise settles (success or
+   failure) the button re-enables and the spinner is removed. */
+
+function withProcessing(btn, action) {
+  if (!btn) return Promise.resolve().then(action);
+  if (btn.disabled) return Promise.resolve(); // already working; ignore repeat clicks
+
+  btn.disabled = true;
+  btn.classList.add('is-processing');
+  btn.setAttribute('aria-busy', 'true');
+  var spinner = document.createElement('span');
+  spinner.className = 'btn-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  btn.insertBefore(spinner, btn.firstChild);
+
+  function done() {
+    btn.disabled = false;
+    btn.classList.remove('is-processing');
+    btn.removeAttribute('aria-busy');
+    if (spinner.parentNode) spinner.parentNode.removeChild(spinner);
+  }
+
+  var result;
+  try { result = Promise.resolve(action()); } catch (e) { result = Promise.reject(e); }
+  return result.then(
+    function (v) { done(); return v; },
+    function (e) { done(); throw e; }
+  );
+}
+
+/* ---------- Server call helper (promisified google.script.run) ---------- */
+
+function callServer(fnName) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  return new Promise(function (resolve, reject) {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(function (err) { reject(err); })
+      [fnName].apply(null, args);
+  });
+}
+
+/* ---------- Small utilities ---------- */
+
+function escapeHtml(str) {
+  var div = document.createElement('div');
+  div.textContent = str == null ? '' : String(str);
+  return div.innerHTML;
+}
+
+function formatDateDisplay(isoDate) {
+  if (!isoDate) return '';
+  var parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function todayIso() {
+  var d = new Date();
+  var y = d.getFullYear();
+  var m = ('0' + (d.getMonth() + 1)).slice(-2);
+  var day = ('0' + d.getDate()).slice(-2);
+  return y + '-' + m + '-' + day;
+}
+
+/** Parses HTML into an inert document: no scripts run, no images load. */
+function parseInert(html) {
+  return new DOMParser().parseFromString(html || '', 'text/html');
+}
+
+function htmlHasVisibleText(html) {
+  return parseInert(html).body.textContent.trim().length > 0;
+}
+
+/** Shows a message at the top of container. Info banners stay; a new
+ * error/success message replaces the previous error/success message. */
+function showBanner(container, message, type) {
+  var existing = container.querySelector('.banner:not(.banner-info)');
+  if (type === 'info') existing = container.querySelector('.banner.banner-info');
+  if (existing) existing.remove();
+  var el = document.createElement('div');
+  el.className = 'banner banner-' + (type || 'error');
+  el.textContent = message;
+  container.insertBefore(el, container.firstChild);
+  if (type === 'success') {
+    setTimeout(function () { el.remove(); }, 4000);
+  }
+}
+
+function errorMessage(err) {
+  if (!err) return 'Something went wrong. Please try again.';
+  return err.message || String(err);
+}
+
+/* ---------- Pasted-HTML sanitizer ----------
+   Allow-list: b/strong, i/em, u, ul, ol, li, a (http/https href), br, p, div.
+   Everything else is unwrapped (its text kept) or, for non-content tags,
+   removed entirely. Inline styles are read once to rescue real formatting
+   (Google Docs marks bold/italic/underline with styled spans), then all
+   attributes except a validated link href are stripped. */
+
+var RTE_ALLOWED_TAGS = { B: 1, STRONG: 1, I: 1, EM: 1, U: 1, UL: 1, OL: 1, LI: 1, A: 1, BR: 1, P: 1, DIV: 1 };
+
+// Removed together with everything inside them (never shown as text).
+var RTE_DROP_TAGS = {
+  STYLE: 1, SCRIPT: 1, TITLE: 1, META: 1, LINK: 1, HEAD: 1, XML: 1,
+  TEMPLATE: 1, NOSCRIPT: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, SVG: 1,
+  MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, SELECT: 1, BUTTON: 1, INPUT: 1, TEXTAREA: 1
+};
+
+function sanitizePastedHtml(dirtyHtml) {
+  var doc = parseInert(dirtyHtml);
+  cleanNodeForPaste(doc.body);
+  return doc.body.innerHTML;
+}
+
+/** Reads bold/italic/underline intent from an element's inline style. */
+function readInlineFormatting(el) {
+  var style = (el.getAttribute('style') || '').toLowerCase();
+  var weightMatch = style.match(/font-weight\s*:\s*([a-z0-9]+)/);
+  var weight = weightMatch ? weightMatch[1] : '';
+  var weightNum = parseInt(weight, 10);
+  return {
+    bold: weight === 'bold' || weight === 'bolder' || weightNum >= 600,
+    normalWeight: weight === 'normal' || weight === 'lighter' || (weightNum > 0 && weightNum < 600),
+    italic: /font-style\s*:\s*italic/.test(style),
+    underline: /text-decoration[a-z-]*\s*:[^;]*underline/.test(style)
+  };
+}
+
+/** Moves all of el's children into a new tagName element inside el. */
+function wrapChildrenIn(el, tagName) {
+  var wrapper = el.ownerDocument.createElement(tagName);
+  while (el.firstChild) wrapper.appendChild(el.firstChild);
+  el.appendChild(wrapper);
+}
+
+function cleanNodeForPaste(node) {
+  var children = Array.prototype.slice.call(node.childNodes);
+  children.forEach(function (child) {
+    if (child.nodeType === Node.TEXT_NODE) return;
+    if (child.nodeType !== Node.ELEMENT_NODE) { node.removeChild(child); return; } // comments, etc.
+
+    var tag = child.tagName.toUpperCase();
+    if (RTE_DROP_TAGS[tag]) { node.removeChild(child); return; }
+
+    cleanNodeForPaste(child); // clean descendants first (post-order)
+
+    // Rescue formatting expressed through inline styles (Google Docs, Word).
+    var fmt = readInlineFormatting(child);
+    if (fmt.bold && tag !== 'B' && tag !== 'STRONG') wrapChildrenIn(child, 'b');
+    if (fmt.italic && tag !== 'I' && tag !== 'EM') wrapChildrenIn(child, 'i');
+    if (fmt.underline && tag !== 'U') wrapChildrenIn(child, 'u');
+
+    // Google Docs wraps the whole clipboard in <b style="font-weight:normal"
+    // id="docs-internal-guid-...">. That wrapper is not real bold.
+    var isFakeBold = (tag === 'B' || tag === 'STRONG') &&
+      (fmt.normalWeight || /^docs-internal-guid/i.test(child.getAttribute('id') || ''));
+
+    if (!RTE_ALLOWED_TAGS[tag] || isFakeBold) {
+      // Unwrap: promote children up, drop the wrapper tag itself.
+      while (child.firstChild) node.insertBefore(child.firstChild, child);
+      node.removeChild(child);
+      return;
+    }
+
+    Array.prototype.slice.call(child.attributes).forEach(function (attr) {
+      if (!(tag === 'A' && attr.name.toLowerCase() === 'href')) {
+        child.removeAttribute(attr.name);
+      }
+    });
+    if (tag === 'A') {
+      var href = child.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(href)) href = '#';
+      child.setAttribute('href', href);
+      child.setAttribute('target', '_blank');
+      child.setAttribute('rel', 'noopener noreferrer');
+    }
+  });
+}
+
+/* ---------- ALL CAPS ("shouting") auto-fix ---------- */
+
+// Common school acronyms/initialisms to keep uppercase, and everyday
+// proper nouns to title-case, after normalizing shouted text. Add more
+// here any time something comes out wrong. Only list words that are
+// NEVER ordinary lowercase words; ambiguous ones go in CAPS_CONTEXT_RULES.
+var CAPS_PRESERVE_WORDS = [
+  'PA', 'ID', 'VHSL', 'NHS', 'GPA', 'ROTC', 'JROTC', 'JV', 'AP', 'IB',
+  'SOL', 'PSAT', 'PE', 'ESL', 'STEM', 'FBLA', 'DECA', 'SCA'
+];
+var CAPS_TITLE_CASE_WORDS = [
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  'January', 'February', 'April', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December',
+  // School-specific proper nouns — add more here as they come up.
+  'Salem', 'Sundevil', 'Sundevils'
+];
+// Words that are also everyday words ("you may", "march in", "sat down",
+// "an act"). These are only capitalized in a context that makes the
+// meaning clear: months before a day number, tests before a test word.
+var CAPS_TEST_WORDS = '(test|tests|exam|exams|prep|score|scores|registration|date|dates|practice|day)';
+var CAPS_CONTEXT_RULES = [
+  { replacement: 'May',   pattern: /\bmay\b(?=\s+\d)/gi },
+  { replacement: 'March', pattern: /\bmarch\b(?=\s+\d)/gi },
+  { replacement: 'SAT',   pattern: new RegExp('\\bsat\\b(?=\\s+' + CAPS_TEST_WORDS + '\\b)', 'gi') },
+  { replacement: 'ACT',   pattern: new RegExp('\\bact\\b(?=\\s+' + CAPS_TEST_WORDS + '\\b)', 'gi') }
+];
+
+/** True if the text is meaningfully "shouting" (all-caps with real letters). */
+function isShoutingText(text) {
+  var letters = String(text || '').replace(/[^A-Za-z]/g, '');
+  if (letters.length < 4) return false; // too short to safely judge
+  return letters === letters.toUpperCase() && letters !== letters.toLowerCase();
+}
+
+/** Converts ALL CAPS text to sentence case, preserving known acronyms
+ * and title-casing everyday proper nouns (days, months, school names). */
+function toSentenceCase(text) {
+  var lower = String(text || '').toLowerCase();
+  var result = lower.replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, function (m) {
+    return m.toUpperCase();
+  });
+  CAPS_PRESERVE_WORDS.concat(CAPS_TITLE_CASE_WORDS).forEach(function (word) {
+    var re = new RegExp('\\b' + word.toLowerCase() + '\\b', 'g');
+    result = result.replace(re, word);
+  });
+  CAPS_CONTEXT_RULES.forEach(function (rule) {
+    result = result.replace(rule.pattern, rule.replacement);
+  });
+  // Sentence-start versions of context words were already capitalized
+  // ("May I...", "Act now!") and are left as-is.
+  result = result.replace(/\bi\b/g, 'I').replace(/\bi'/g, "I'");
+  return result;
+}
+
+/** Normalizes a plain string only if it's currently shouting. */
+function normalizeIfShouting(text) {
+  return isShoutingText(text) ? toSentenceCase(text) : text;
+}
+
+/**
+ * Normalizes an HTML chunk only if its plain text is currently shouting.
+ * Walks text nodes so tags (bold, links, etc.) survive intact. Note: each
+ * text node is sentence-cased independently, so a shouted word split
+ * across an inline tag mid-sentence (rare in practice) may still get
+ * capitalized as if it started a new sentence — a reasonable trade-off
+ * for a silent, automatic fix.
+ */
+function normalizeHtmlIfShouting(html) {
+  var container = parseInert(html).body;
+  if (!isShoutingText(container.textContent)) return html;
+
+  (function walk(node) {
+    Array.prototype.slice.call(node.childNodes).forEach(function (child) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        child.textContent = toSentenceCase(child.textContent);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        walk(child);
+      }
+    });
+  })(container);
+
+  return container.innerHTML;
+}
+
+/* ---------- Rich text editor component ---------- */
+
+function createRichTextEditor(mountEl, initialHtml) {
+  mountEl.innerHTML =
+    '<div class="rte-toolbar">' +
+      '<button type="button" data-cmd="bold" title="Bold"><b>B</b></button>' +
+      '<button type="button" data-cmd="italic" title="Italic"><i>I</i></button>' +
+      '<button type="button" data-cmd="underline" title="Underline"><u>U</u></button>' +
+      '<button type="button" data-cmd="insertUnorderedList" title="Bulleted list">&#8226; List</button>' +
+      '<button type="button" data-cmd="insertOrderedList" title="Numbered list">1. List</button>' +
+      '<button type="button" data-cmd="link" title="Insert link">&#128279;</button>' +
+      '<button type="button" data-cmd="removeFormat" title="Clear formatting">Clear</button>' +
+    '</div>' +
+    '<div class="rte-body" contenteditable="true"></div>';
+
+  var body = mountEl.querySelector('.rte-body');
+  body.innerHTML = initialHtml || '';
+
+  // Make Enter create a new paragraph (<p>) rather than the browser's
+  // default plain <div>, matching what we now preserve on save.
+  try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* no-op */ }
+
+  mountEl.querySelectorAll('.rte-toolbar button').forEach(function (btn) {
+    btn.addEventListener('mousedown', function (e) {
+      e.preventDefault(); // keep focus/selection inside the editable body
+      var cmd = btn.getAttribute('data-cmd');
+      body.focus();
+      if (cmd === 'link') {
+        var url = window.prompt('Link URL (https://...)');
+        if (url) {
+          if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+          document.execCommand('createLink', false, url);
+        }
+        return;
+      }
+      document.execCommand(cmd, false, null);
+    });
+  });
+
+  body.addEventListener('paste', function (e) {
+    e.preventDefault();
+    var clipboard = e.clipboardData || window.clipboardData;
+    var html = clipboard.getData('text/html');
+    var clean;
+    if (html) {
+      clean = normalizeHtmlIfShouting(sanitizePastedHtml(html));
+    } else {
+      var text = clipboard.getData('text/plain') || '';
+      clean = normalizeIfShouting(text);
+      clean = escapeHtml(clean).replace(/\n/g, '<br>');
+    }
+    document.execCommand('insertHTML', false, clean);
+  });
+
+  return {
+    getHtml: function () { return sanitizePastedHtml(body.innerHTML); },
+    setHtml: function (html) { body.innerHTML = html || ''; },
+    isEmpty: function () { return !htmlHasVisibleText(body.innerHTML); }
+  };
+}
+
+/* ---------- App bootstrap ---------- */
+
+window.addEventListener('DOMContentLoaded', function () {
+  callServer('getMyRole').then(onRoleLoaded).catch(onFatalError);
+});
+
+function onFatalError(err) {
+  window.__acStarted = true;
+  document.getElementById('identityLabel').textContent = '';
+  document.getElementById('viewRoot').innerHTML =
+    '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+}
+
+function onRoleLoaded(role) {
+  window.__acStarted = true;
+  STATE.role = role;
+  renderHeader();
+  renderTabs();
+  if (role.realIsAdmin) loadViewAsOptions();
+  // Homepage for every role is Today's Announcements, unless the URL asked
+  // for another page (?view=script) that this person can open.
+  var start = (typeof START_VIEW === 'string' && START_VIEW) ? START_VIEW : 'today';
+  switchTab(tabAvailable(start) ? start : 'today');
+}
+
+/** Re-reads the role (after profile/approval/view-as changes) and redraws
+ * the header and tabs without leaving the current tab. */
+function refreshRole() {
+  return callServer('getMyRole').then(function (role) {
+    STATE.role = role;
+    renderHeader();
+    renderTabs();
+    markActiveTab(STATE.activeTab);
+    return role;
+  });
+}
+
+function roleLabel(role) {
+  if (role.isAdmin) return 'Admin';
+  if (role.isAnchor) return 'News Anchor';
+  if (role.isTeacher) {
+    if (role.accessState === 'pending') return 'Teacher (awaiting approval)';
+    if (role.accessState === 'needsProfile') return 'Teacher (profile needed)';
+    return 'Teacher';
+  }
+  return 'Student';
+}
+
+function renderHeader() {
+  var role = STATE.role;
+  var who = role.realDisplayName || role.realEmail;
+  var label = document.getElementById('identityLabel');
+  label.textContent = who + ' \u2022 ' + (role.realIsAdmin ? 'Admin' : roleLabel(role));
+  label.title = role.realEmail;
+
+  var banner = document.getElementById('viewAsBanner');
+  if (role.viewingAs) {
+    var message;
+    if (role.viewingAs === 'student') {
+      message = 'Viewing as <strong>a student</strong>. This is exactly what students see; admin tools are hidden until you return.';
+    } else if (role.viewingAs === 'anchor') {
+      message = 'Viewing as <strong>a news anchor</strong>. This is exactly what anchors see and can do, including editing ' +
+        "today's announcements; anything you change is logged as you.";
+    } else if (role.viewingAs === 'teacher') {
+      message = 'Viewing as <strong>an approved teacher</strong>. This is exactly what approved teachers see, without admin tools. ' +
+        'Anything you post or edit is real and is posted as you.';
+    } else if (role.viewingAs === 'teacher_pending') {
+      message = 'Viewing as <strong>a teacher waiting for approval</strong>. This is exactly what they see: they can read, ' +
+        'but posting is locked. Admin tools are hidden until you return.';
+    } else {
+      message = 'Viewing as <strong>' + escapeHtml(role.displayName) + '</strong> (' + escapeHtml(role.viewingAs) + '). ' +
+        'Your admin rights stay on; anything you post is posted as them, and the Log records it as you.';
+    }
+    banner.style.display = 'flex';
+    banner.innerHTML = '<span>' + message + '</span>' +
+      '<button class="btn btn-secondary" id="viewAsStop">Return to myself</button>';
+    var stop = document.getElementById('viewAsStop');
+    stop.addEventListener('click', function () {
+      withProcessing(stop, function () { return changeViewAs(''); });
+    });
+  } else {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+  }
+  var select = document.getElementById('viewAsSelect');
+  if (select) select.value = role.viewingAs || '';
+}
+
+/** Which dropdown menu (if any) each tab lives in; filled by renderTabs. */
+var MENU_OF_TAB = {};
+
+/**
+ * Menu order (every role lands on Today's Announcements):
+ *   Today's Announcements · Post Announcement · Broadcast Script ·
+ *   Profile ▾ (My Announcements, My Profile) · Admin ▾ (admins)
+ * Students see Today's only; anchors also see Broadcast Script.
+ */
+function renderTabs() {
+  var role = STATE.role;
+  var items = [{ id: 'today', label: "Today's Announcements" }];
+  if (role.isTeacher) items.push({ id: 'submit', label: 'Post Announcement' });
+  if (role.isTeacher || role.isAnchor) items.push({ id: 'script', label: 'Broadcast Script' });
+
+  if (role.isTeacher) {
+    var profileItems = [{ id: 'mine', label: 'My Announcements' }];
+    if (role.accessEnabled) profileItems.push({ id: 'profile', label: 'My Profile' });
+    items.push({ menu: 'profile', label: 'My Profile', items: profileItems });
+  }
+  if (role.isAdmin) {
+    var badge = role.pendingCount ? ' <span class="count-badge" title="Teachers waiting for approval">' + role.pendingCount + '</span>' : '';
+    items.push({ menu: 'admin', label: 'Admin', badge: badge, items: [
+      { id: 'all', label: 'All Announcements' },
+      { id: 'access', label: 'Staff Access', badge: badge },
+      { id: 'admins', label: 'Manage Admins' },
+      { id: 'import', label: 'Import from SharePoint' },
+      { id: 'embed', label: 'Embed Codes' },
+      { action: 'demoToggle', separator: true,
+        label: role.demoEnabled ? 'Disable Demo Announcements' : 'Enable Demo Announcements' },
+      { action: 'demoRefresh', label: 'Refresh Demo Announcements' }
+    ] });
+  }
+
+  // Help ▾ for staff and anchors (students keep a single, menu-free page).
+  if (role.isTeacher || role.isAnchor || role.isAdmin) {
+    var helpItems = [];
+    if (role.isTeacher) helpItems.push({ id: 'help-teacher', label: 'Teacher Guide' });
+    if (role.isAnchor || role.isAdmin) helpItems.push({ id: 'help-anchor', label: 'News Anchor Guide' });
+    if (role.isAdmin) helpItems.push({ id: 'help-admin', label: 'Admin Guide' });
+    helpItems.push({ id: 'about', label: 'About' });
+    items.push({ menu: 'help', label: 'Help', items: helpItems });
+  }
+
+  var tabBar = document.getElementById('tabBar');
+  if (items.length < 2) { tabBar.style.display = 'none'; tabBar.innerHTML = ''; return; }
+  tabBar.style.display = 'flex';
+
+  MENU_OF_TAB = {};
+  tabBar.innerHTML = items.map(function (t) {
+    if (!t.menu) {
+      return '<button class="tab-btn" data-tab="' + t.id + '">' + escapeHtml(t.label) + '</button>';
+    }
+    t.items.forEach(function (i) { if (i.id) MENU_OF_TAB[i.id] = t.menu; });
+    return '<div class="tab-menu">' +
+      '<button class="tab-btn menu-toggle" data-menu="' + t.menu + '" aria-haspopup="true" aria-expanded="false">' +
+        escapeHtml(t.label) + ' \u25BE' + (t.badge || '') + '</button>' +
+      '<div class="tab-menu-list" data-menu-list="' + t.menu + '" role="menu" hidden>' +
+        t.items.map(function (i) {
+          var target = i.action
+            ? 'data-menu-action="' + i.action + '" data-menu="' + t.menu + '"'
+            : 'data-menu-tab="' + i.id + '"';
+          return (i.separator ? '<div class="tab-menu-sep" role="separator"></div>' : '') +
+            '<button class="tab-menu-item" role="menuitem" ' + target + '>' +
+            escapeHtml(i.label) + (i.badge || '') + '</button>';
+        }).join('') +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  // Embedded in a Google Site / Canvas: staff and anchors can jump to the full app.
+  if (typeof EMBED_MODE !== 'undefined' && EMBED_MODE && LIVE_URL &&
+      (role.isTeacher || role.isAnchor || role.realIsAdmin)) {
+    var full = document.createElement('a');
+    full.className = 'full-app-link';
+    full.href = LIVE_URL;
+    full.target = '_blank';
+    full.rel = 'noopener';
+    full.textContent = 'Open the full app \u2197';
+    tabBar.appendChild(full);
+  }
+
+  tabBar.querySelectorAll('.tab-btn[data-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      closeMenus();
+      withProcessing(btn, function () { return switchTab(btn.getAttribute('data-tab')); });
+    });
+  });
+  tabBar.querySelectorAll('.menu-toggle').forEach(function (toggle) {
+    var name = toggle.getAttribute('data-menu');
+    toggle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var list = tabBar.querySelector('[data-menu-list="' + name + '"]');
+      var opening = list.hidden;
+      closeMenus();
+      if (opening) { list.hidden = false; toggle.setAttribute('aria-expanded', 'true'); }
+    });
+  });
+  tabBar.querySelectorAll('.tab-menu-item[data-menu-action]').forEach(function (item) {
+    item.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var toggle = tabBar.querySelector('.menu-toggle[data-menu="' + item.getAttribute('data-menu') + '"]');
+      closeMenus();
+      runMenuAction(item.getAttribute('data-menu-action'), toggle);
+    });
+  });
+  tabBar.querySelectorAll('.tab-menu-item[data-menu-tab]').forEach(function (item) {
+    item.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var tabId = item.getAttribute('data-menu-tab');
+      var toggle = tabBar.querySelector('.menu-toggle[data-menu="' + MENU_OF_TAB[tabId] + '"]');
+      closeMenus();
+      // The menu closes, so the visible toggle shows the processing state.
+      withProcessing(toggle, function () { return switchTab(tabId); });
+    });
+  });
+}
+
+/** Admin menu actions that don't open a page. The menu button shows the spinner. */
+function runMenuAction(action, toggle) {
+  function done(message) {
+    var view = document.querySelector('#viewRoot .view');
+    if (view && message) showBanner(view, message, 'success');
+  }
+  function failed(err) {
+    var view = document.querySelector('#viewRoot .view') || document.getElementById('viewRoot');
+    showBanner(view, errorMessage(err));
+  }
+  if (action === 'demoToggle') {
+    var turnOn = !STATE.role.demoEnabled;
+    return withProcessing(toggle, function () {
+      return callServer('setDemoEnabled', turnOn).then(function (role) {
+        STATE.role = role;
+        renderHeader();
+        renderTabs();
+        return switchTab(STATE.activeTab).then(function () {
+          done(turnOn
+            ? 'Demo announcements are on. They appear everywhere again (app, Broadcast Script, and Docs).'
+            : 'Demo announcements are off. They\'re hidden everywhere; the Google Docs update in about a minute.');
+        });
+      }).catch(failed);
+    });
+  }
+  if (action === 'demoRefresh') {
+    if (!window.confirm('Move the demo announcements\' dates so they line up with today? Real announcements are not changed.')) return;
+    return withProcessing(toggle, function () {
+      return callServer('refreshDemoAnnouncements').then(function (result) {
+        return switchTab(STATE.activeTab).then(function () { done(result.message); });
+      }).catch(failed);
+    });
+  }
+}
+
+function closeMenus() {
+  document.querySelectorAll('.tab-menu-list').forEach(function (list) { list.hidden = true; });
+  document.querySelectorAll('.menu-toggle').forEach(function (t) { t.setAttribute('aria-expanded', 'false'); });
+}
+
+document.addEventListener('click', closeMenus);
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenus(); });
+
+function markActiveTab(tabId) {
+  document.querySelectorAll('.tab-btn[data-tab]').forEach(function (btn) {
+    btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
+  });
+  document.querySelectorAll('.menu-toggle').forEach(function (toggle) {
+    toggle.classList.toggle('active', MENU_OF_TAB[tabId] === toggle.getAttribute('data-menu'));
+  });
+  document.querySelectorAll('.tab-menu-item').forEach(function (item) {
+    item.classList.toggle('active', item.getAttribute('data-menu-tab') === tabId);
+  });
+}
+
+/* ---------- Viewing as (admins) ---------- */
+
+function loadViewAsOptions() {
+  var slot = document.getElementById('viewAsSlot');
+  return callServer('listViewAsOptions').then(function (opts) {
+    if (!STATE.role || !STATE.role.realIsAdmin) return;
+    var groups = Array.isArray(opts) ? opts : []; // [{ label, options: [{ value, label }] }]
+    slot.innerHTML =
+      '<label class="viewas-label" for="viewAsSelect">Viewing as</label>' +
+      '<select id="viewAsSelect"><option value="">Myself</option>' +
+        groups.map(function (g) {
+          if (!g.options || !g.options.length) return '';
+          return '<optgroup label="' + escapeHtml(g.label) + '">' + g.options.map(function (o) {
+            return '<option value="' + escapeHtml(o.value) + '">' + escapeHtml(o.label) + '</option>';
+          }).join('') + '</optgroup>';
+        }).join('') +
+      '</select><span class="viewas-spinner" id="viewAsSpinner" hidden></span>';
+    var select = document.getElementById('viewAsSelect');
+    select.value = STATE.role.viewingAs || '';
+    select.addEventListener('change', function () {
+      changeViewAs(select.value);
+    });
+  }).catch(function () { slot.innerHTML = ''; });
+}
+
+/** True if the current tab bar (or a dropdown in it) offers this page. */
+function tabAvailable(tabId) {
+  if (tabId === 'today') return true;
+  return !!document.querySelector('#tabBar [data-tab="' + tabId + '"], #tabBar [data-menu-tab="' + tabId + '"]');
+}
+
+function changeViewAs(email) {
+  var select = document.getElementById('viewAsSelect');
+  var spinner = document.getElementById('viewAsSpinner');
+  if (select) select.disabled = true;
+  if (spinner) spinner.hidden = false;
+  return callServer('setViewAs', email).then(function (role) {
+    STATE.role = role;
+    renderHeader();
+    renderTabs();
+    return switchTab(tabAvailable(STATE.activeTab) ? STATE.activeTab : 'today');
+  }).catch(function (err) {
+    showBanner(document.querySelector('.view') || document.getElementById('viewRoot'), errorMessage(err));
+  }).then(function () {
+    if (select) { select.disabled = false; select.value = STATE.role.viewingAs || ''; }
+    if (spinner) spinner.hidden = true;
+  });
+}
+
+/** Shows a tab. Returns a promise that settles when the tab's data has loaded. */
+function switchTab(tabId) {
+  if (tabId !== 'script') setScriptMaximized(false);
+  STATE.activeTab = tabId;
+  STATE.renderToken++;
+  if (STATE.refreshTimer) { clearInterval(STATE.refreshTimer); STATE.refreshTimer = null; }
+
+  markActiveTab(tabId);
+
+  var root = document.getElementById('viewRoot');
+  root.innerHTML = '<div class="view active"><div class="loading-spinner">Loading&hellip;</div></div>';
+
+  var renderers = {
+    submit: renderSubmitView,
+    mine: renderMyAnnouncementsView,
+    all: renderAllAnnouncementsView,
+    today: renderTodaysAnnouncementsView,
+    script: renderBroadcastScriptView,
+    profile: renderProfileView,
+    access: renderStaffAccessView,
+    admins: renderManageAdminsView,
+    import: renderImportView,
+    embed: renderEmbedCodesView,
+    'help-teacher': function () { return renderHelpView('help-teacher'); },
+    'help-anchor': function () { return renderHelpView('help-anchor'); },
+    'help-admin': function () { return renderHelpView('help-admin'); },
+    about: renderAboutView
+  };
+  return Promise.resolve((renderers[tabId] || renderTodaysAnnouncementsView)());
+}
+
+/* ---------- View: Submit New ---------- */
+
+/* ---------- Run days ("Runs on") ---------- */
+
+var RUN_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+var WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "Mon,Wed" → "Mon, Wed only"; "" → "". */
+function daysLabel(days) {
+  return days ? days.split(',').join(', ') + ' only' : '';
+}
+
+/** HTML for the "Runs on" picker. prefix keeps ids unique (f- / m-). */
+function daysPickerHtml(prefix, days) {
+  var chosen = days ? days.split(',') : [];
+  return '<label>Runs on</label>' +
+    '<div class="days-picker" id="' + prefix + 'days">' +
+      '<label class="days-choice"><input type="radio" name="' + prefix + 'runs" value="all"' + (chosen.length ? '' : ' checked') + '> Every day from Start to End</label>' +
+      '<label class="days-choice"><input type="radio" name="' + prefix + 'runs" value="some"' + (chosen.length ? ' checked' : '') + '> Only on certain days</label>' +
+      '<div class="day-boxes"' + (chosen.length ? '' : ' hidden') + '>' +
+        RUN_DAYS.map(function (d) {
+          return '<label class="day-box"><input type="checkbox" value="' + d + '"' + (chosen.indexOf(d) !== -1 ? ' checked' : '') + '> ' + d + '</label>';
+        }).join('') +
+      '</div>' +
+    '</div>' +
+    '<div class="helper-text">Announcements set to certain days appear, and are read on the broadcast, on every one of those days.</div>';
+}
+
+function wireDaysPicker(prefix) {
+  var box = document.getElementById(prefix + 'days');
+  var boxes = box.querySelector('.day-boxes');
+  box.querySelectorAll('input[type="radio"]').forEach(function (r) {
+    r.addEventListener('change', function () { boxes.hidden = r.value !== 'some' || !r.checked; });
+  });
+}
+
+/** Returns { days: "Mon,Wed" or "" } or { error }. */
+function readDaysPicker(prefix) {
+  var box = document.getElementById(prefix + 'days');
+  var some = box.querySelector('input[value="some"]').checked;
+  if (!some) return { days: '' };
+  var days = Array.prototype.slice.call(box.querySelectorAll('.day-boxes input:checked')).map(function (c) { return c.value; });
+  if (!days.length) return { error: 'Choose at least one day, or pick "Every day from Start to End".' };
+  return { days: days.join(',') };
+}
+
+/** True if at least one chosen day falls between start and end (YYYY-MM-DD). */
+function daysFitRange(start, end, days) {
+  if (!days) return true;
+  var list = days.split(',');
+  var p = start.split('-'), d = new Date(+p[0], +p[1] - 1, +p[2]);
+  for (var n = 0; n < 7 && todayIsoOf(d) <= end; n++) {
+    if (list.indexOf(WEEKDAY_NAMES[d.getDay()]) !== -1) return true;
+    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  }
+  return false;
+}
+
+function todayIsoOf(d) {
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+
+/**
+ * @param {string=} successMessage  Optional banner to show on the freshly
+ *   reset form (used right after a successful post).
+ */
+function renderSubmitView(successMessage) {
+  var root = document.getElementById('viewRoot');
+  if (!STATE.role.canSubmit) { renderPostLocked(root); return; }
+  root.innerHTML =
+    '<div class="view active">' +
+      '<div class="card">' +
+        '<label>Title *</label>' +
+        '<input type="text" id="f-title" maxlength="255">' +
+
+        '<label>Body *</label>' +
+        '<div id="f-body-mount"></div>' +
+        '<div class="helper-text">Pasted text is automatically cleaned up to bold, italic, underline, lists, and links only.</div>' +
+
+        '<label>Broadcast Notes</label>' +
+        '<input type="text" id="f-notes" maxlength="255" placeholder="Leave a note for our news crew! \u2764  Displayed to our morning news crew only!  Send them your love and appreciation here!  \u2764">' +
+
+        '<div class="date-row">' +
+          '<div><label>Start *</label><input type="date" id="f-start"></div>' +
+          '<div><label>End *</label><input type="date" id="f-end"></div>' +
+        '</div>' +
+        daysPickerHtml('f-', '') +
+
+        '<label>Image or Video (optional)</label>' +
+        '<input type="file" id="f-media" accept="image/*,video/*">' +
+        '<div class="helper-text">Max ~20 MB. Long-running announcements may not be read every day &mdash; see the Broadcast Script rotation notes below.</div>' +
+
+        '<div style="margin-top:18px;">' +
+          '<button class="btn btn-primary" id="f-submit">Post Announcement</button>' +
+        '</div>' +
+      '</div>' +
+      renderGeneralNotesHtml() +
+    '</div>';
+
+  var view = root.querySelector('.view');
+  wireInAppLinks(view);
+  if (STATE.role.viewingAs === 'teacher') {
+    showBanner(view, 'Preview as an approved teacher: anything you post here is a real announcement, posted as you.', 'info');
+  } else if (STATE.role.viewingAs && STATE.role.viewingAs.indexOf('@') !== -1) {
+    showBanner(view, 'You are posting as ' + STATE.role.displayName + ' (' + STATE.role.viewingAs + ').', 'info');
+  }
+  if (successMessage) showBanner(view, successMessage, 'success');
+
+  var bodyEditor = createRichTextEditor(document.getElementById('f-body-mount'), '');
+  wireDaysPicker('f-');
+  document.getElementById('f-start').value = todayIso();
+  document.getElementById('f-end').value = todayIso();
+
+  var submitBtn = document.getElementById('f-submit');
+  submitBtn.addEventListener('click', function () {
+    withProcessing(submitBtn, function () {
+      var title = normalizeIfShouting(document.getElementById('f-title').value.trim());
+      var notes = normalizeIfShouting(document.getElementById('f-notes').value.trim());
+      var start = document.getElementById('f-start').value;
+      var end = document.getElementById('f-end').value;
+      var bodyHtml = normalizeHtmlIfShouting(bodyEditor.getHtml());
+      var file = document.getElementById('f-media').files[0];
+
+      if (!title) { showBanner(view, 'Please enter a title.'); return; }
+      if (bodyEditor.isEmpty()) { showBanner(view, 'Please enter the announcement body.'); return; }
+      if (!start || !end) { showBanner(view, 'Please choose a start and end date.'); return; }
+      if (end < start) { showBanner(view, 'End Date cannot be before Start Date.'); return; }
+      var runDays = readDaysPicker('f-');
+      if (runDays.error) { showBanner(view, runDays.error); return; }
+      if (!daysFitRange(start, end, runDays.days)) { showBanner(view, 'None of the chosen days fall between the Start and End dates.'); return; }
+      if (file && file.size > 20 * 1024 * 1024) { showBanner(view, 'That file is too large (max ~20 MB).'); return; }
+
+      return readFileAsBase64(file).then(function (media) {
+        return callServer('submitAnnouncement', {
+          title: title, body: bodyHtml, broadcastNotes: notes,
+          startDate: start, endDate: end, days: runDays.days,
+          mediaBase64: media ? media.base64 : null,
+          mediaFilename: media ? media.name : null,
+          mediaMimeType: media ? media.type : null
+        });
+      }).then(function () {
+        // Re-render a clean form, carrying the confirmation onto it.
+        renderSubmitView('Announcement posted successfully.');
+      }).catch(function (err) {
+        showBanner(view, errorMessage(err));
+      });
+    });
+  });
+}
+
+/** Resolves to { base64, name, type } for a File, or null if no file. */
+function readFileAsBase64(file) {
+  if (!file) return Promise.resolve(null);
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      resolve({ base64: String(reader.result).split(',')[1], name: file.name, type: file.type });
+    };
+    reader.onerror = function () {
+      reject(new Error('Could not read that file. Please try a different one.'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderGeneralNotesHtml() {
+  // Static instructional block on the Post Announcement page. Edit the
+  // text here. Links with data-goto="<page>" open that page in the app
+  // (wired up by wireInAppLinks); keep apostrophes escaped as \'.
+  return (
+    '<div class="general-notes">' +
+      '<h4>General Notes</h4>' +
+      '<ul>' +
+        '<li>Broadcast announcements run on Channel 21 at 7:20am and are simulcast over the PA system and via Devos. ' +
+          'Find Devos in the Yellow School Links folder in Classlink Launchpad.</li>' +
+        '<li>Last-minute announcement? Drop it by the news studio in Room 403.</li>' +
+        '<li>Afternoon announcements should be sent to Alicia Valianos or Connie Melvin.</li>' +
+        '<li>Requests for Marquee announcements should be forwarded to your administrator.</li>' +
+        '<li>Find and edit any announcements you have posted at ' +
+          '<a href="#" data-goto="mine"><strong>My Profile \u25B8 My Announcements</strong></a>.</li>' +
+        '<li>Questions/Comments/Concerns? See John Moss in Room 403.</li>' +
+        '<li>See everything running today on <a href="#" data-goto="today">Today\'s Announcements</a>.</li>' +
+      '</ul>' +
+    '</div>'
+  );
+}
+
+/** Makes <a data-goto="page"> links inside container open that page of the app. */
+function wireInAppLinks(container) {
+  container.querySelectorAll('a[data-goto]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      switchTab(a.getAttribute('data-goto'));
+    });
+  });
+}
+
+/** Post Announcement for a teacher who isn't approved yet. */
+function renderPostLocked(root) {
+  var role = STATE.role;
+  var needsProfile = role.accessState === 'needsProfile';
+  root.innerHTML =
+    '<div class="view active"><div class="card status-card">' +
+      '<h3>' + (needsProfile ? 'Set up your profile to post' : 'Waiting for approval') + '</h3>' +
+      '<p>' + (needsProfile
+        ? 'Before you can post announcements, add your name on My Profile. An admin will then approve your account.'
+        : 'Thanks, ' + escapeHtml(role.realDisplayName || '') + '! Your request to post announcements is waiting for an admin to approve it.') +
+      '</p>' +
+      '<p class="helper-text">You can still read Today\'s Announcements and the Broadcast Script.</p>' +
+      (needsProfile ? '<button class="btn btn-primary" id="goProfile">Go to My Profile</button>' : '') +
+    '</div></div>';
+  var go = document.getElementById('goProfile');
+  if (go) go.addEventListener('click', function () {
+    withProcessing(go, function () { return switchTab('profile'); });
+  });
+}
+
+/* ---------- View: Profile (teachers) ---------- */
+
+var ACCESS_LABELS = {
+  approved: { text: 'Approved', cls: 'pill-ok' },
+  pending: { text: 'Waiting for approval', cls: 'pill-wait' },
+  needsProfile: { text: 'Profile needed', cls: 'pill-muted' }
+};
+
+function renderProfileView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getMyProfile').then(function (p) {
+    if (!isCurrentRender(token)) return;
+    var pill = ACCESS_LABELS[p.accessState] || ACCESS_LABELS.needsProfile;
+    var viewing = STATE.role.viewingAs;
+    root.innerHTML =
+      '<div class="view active"><div class="card">' +
+        '<h3>' + (viewing ? 'Profile for ' + escapeHtml(p.displayName || p.signInEmail) : 'My Profile') +
+          ' <span class="pill ' + pill.cls + '">' + pill.text + '</span></h3>' +
+        '<label>Sign-in email</label>' +
+        '<input type="text" value="' + escapeHtml(p.signInEmail) + '" disabled>' +
+        '<label for="p-name">Display name *</label>' +
+        '<input type="text" id="p-name" maxlength="60" value="' + escapeHtml(p.displayName) + '" placeholder="e.g., Ms. Todorovic">' +
+        '<div class="helper-text">How your name appears on your announcements and in the Broadcast Script.</div>' +
+        '<label for="p-contact">Contact email (optional)</label>' +
+        '<input type="text" id="p-contact" maxlength="120" value="' + escapeHtml(p.contactEmail) + '" placeholder="Leave blank to use your sign-in email">' +
+        '<div style="margin-top:18px;"><button class="btn btn-primary" id="p-save">Save Profile</button></div>' +
+      '</div></div>';
+    var view = root.querySelector('.view');
+    if (p.accessState === 'pending') {
+      showBanner(view, 'Your profile is saved. An admin needs to approve your account before you can post.', 'info');
+    }
+    var save = document.getElementById('p-save');
+    save.addEventListener('click', function () {
+      withProcessing(save, function () {
+        var name = document.getElementById('p-name').value.trim();
+        if (!name) { showBanner(view, 'Please enter your display name.'); return; }
+        return callServer('saveMyProfile', {
+          displayName: name,
+          contactEmail: document.getElementById('p-contact').value.trim()
+        }).then(function (saved) {
+          return refreshRole().then(function () {
+            var msg = saved.accessState === 'approved'
+              ? 'Profile saved. You\'re all set to post announcements.'
+              : 'Profile saved. An admin needs to approve your account before you can post.';
+            showBanner(view, msg, 'success');
+          });
+        }).catch(function (err) { showBanner(view, errorMessage(err)); });
+      });
+    });
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+/* ---------- View: Staff Access (admins) ---------- */
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  var d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderStaffAccessView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getStaffAccessList').then(function (data) {
+    if (!isCurrentRender(token)) return;
+    drawStaffAccess(root, data);
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+function drawStaffAccess(root, data) {
+  function row(p, approved) {
+    return '<tr>' +
+      '<td>' + (p.displayName ? escapeHtml(p.displayName) : '<span class="muted">(name not set yet)</span>') + '</td>' +
+      '<td>' + escapeHtml(p.email) + (p.contactEmail ? '<div class="muted small">Contact: ' + escapeHtml(p.contactEmail) + '</div>' : '') + '</td>' +
+      '<td class="muted small">' + (approved
+        ? (p.verifiedBy ? 'by ' + escapeHtml(p.verifiedBy) + '<br>' : '') + escapeHtml(formatDateTime(p.verifiedAt))
+        : 'Updated ' + escapeHtml(formatDateTime(p.updatedAt))) + '</td>' +
+      '<td class="actions-cell"><button class="btn ' + (approved ? 'btn-danger' : 'btn-primary') + '" data-email="' + escapeHtml(p.email) +
+        '" data-approve="' + (approved ? '0' : '1') + '">' + (approved ? 'Revoke' : 'Approve') + '</button></td>' +
+    '</tr>';
+  }
+  function table(list, approved, empty) {
+    if (!list.length) return '<div class="empty-state small">' + empty + '</div>';
+    return '<table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>' + (approved ? 'Approved' : 'Requested') +
+      '</th><th></th></tr></thead><tbody>' + list.map(function (p) { return row(p, approved); }).join('') + '</tbody></table>';
+  }
+
+  root.innerHTML =
+    '<div class="view active">' +
+      (!data.accessEnabled
+        ? '<div class="banner banner-info">Staff approval is off until setupStaffAccess is run from the Apps Script editor.</div>'
+        : !data.approvalRequired
+          ? '<div class="banner banner-info">Approval is turned off for build and testing: every teacher can post right away. ' +
+            'Turn it on for go-live in Config.gs (REQUIRE_STAFF_APPROVAL = true).</div>'
+          : '') +
+      '<div class="card"><h3>Waiting for approval (' + data.pending.length + ')</h3>' +
+        table(data.pending, false, 'Nobody is waiting for approval.') + '</div>' +
+      '<div class="card"><h3>Approve someone by email</h3>' +
+        '<div class="inline-form"><input type="text" id="sa-email" placeholder="name@vbschools.com">' +
+        '<button class="btn btn-primary" id="sa-add">Approve</button></div>' +
+        '<div class="helper-text">They can post as soon as they add their name on My Profile.</div></div>' +
+      '<div class="card"><h3>Approved teachers (' + data.approved.length + ')</h3>' +
+        '<div class="helper-text" style="margin-bottom:8px;">Admins are always approved and aren\'t listed here.</div>' +
+        table(data.approved, true, 'No approved teachers yet.') + '</div>' +
+    '</div>';
+
+  var view = root.querySelector('.view');
+  function apply(btn, email, approve) {
+    return withProcessing(btn, function () {
+      return callServer('setStaffAccess', email, approve).then(function (fresh) {
+        return refreshRole().then(function () {
+          drawStaffAccess(root, fresh);
+          showBanner(root.querySelector('.view'), (approve ? 'Approved ' : 'Revoked ') + email + '.', 'success');
+        });
+      }).catch(function (err) { showBanner(view, errorMessage(err)); });
+    });
+  }
+  view.querySelectorAll('button[data-email]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var approve = btn.getAttribute('data-approve') === '1';
+      var email = btn.getAttribute('data-email');
+      if (!approve && !window.confirm('Revoke posting access for ' + email + '? They can still read announcements.')) return;
+      apply(btn, email, approve);
+    });
+  });
+  var add = document.getElementById('sa-add');
+  add.addEventListener('click', function () {
+    var email = document.getElementById('sa-email').value.trim().toLowerCase();
+    if (!/@vbschools\.com$/.test(email)) { showBanner(view, 'Enter a @vbschools.com email address.'); return; }
+    apply(add, email, true);
+  });
+}
+
+/* ---------- View: Manage Admins (admins) ---------- */
+
+function renderManageAdminsView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getAdminList').then(function (admins) {
+    if (!isCurrentRender(token)) return;
+    drawManageAdmins(root, admins);
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+function drawManageAdmins(root, admins) {
+  var onlyOne = admins.length <= 1;
+  root.innerHTML =
+    '<div class="view active">' +
+      '<div class="card"><h3>Admins (' + admins.length + ')</h3>' +
+        '<table class="data-table"><thead><tr><th>Email</th><th>Name</th><th>Comment</th><th></th></tr></thead><tbody>' +
+        admins.map(function (a) {
+          var locked = a.isYou || onlyOne;
+          return '<tr><td>' + escapeHtml(a.email) + (a.isYou ? ' <span class="pill pill-muted">You</span>' : '') + '</td>' +
+            '<td>' + escapeHtml(a.name) + '</td><td class="muted">' + escapeHtml(a.comment) + '</td>' +
+            '<td class="actions-cell"><button class="btn btn-danger" data-remove="' + escapeHtml(a.email) + '"' +
+              (locked ? ' disabled title="' + (a.isYou ? 'You can\'t remove yourself' : 'You can\'t remove the last admin') + '"' : '') +
+              '>Remove</button></td></tr>';
+        }).join('') +
+        '</tbody></table></div>' +
+      '<div class="card"><h3>Add an admin</h3>' +
+        '<label for="ma-email">Email *</label><input type="text" id="ma-email" placeholder="name@vbschools.com">' +
+        '<label for="ma-name">Name</label><input type="text" id="ma-name" maxlength="60">' +
+        '<label for="ma-comment">Comment</label><input type="text" id="ma-comment" maxlength="120" placeholder="e.g., Main office">' +
+        '<div style="margin-top:14px;"><button class="btn btn-primary" id="ma-add">Add Admin</button></div>' +
+        '<div class="helper-text">Admins can see All Announcements, edit or delete any announcement, approve staff, and manage admins.</div>' +
+      '</div>' +
+    '</div>';
+
+  var view = root.querySelector('.view');
+  view.querySelectorAll('button[data-remove]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var email = btn.getAttribute('data-remove');
+      if (!window.confirm('Remove ' + email + ' as an admin?')) return;
+      withProcessing(btn, function () {
+        return callServer('removeAdmin', email).then(function (fresh) {
+          drawManageAdmins(root, fresh);
+          showBanner(root.querySelector('.view'), 'Removed ' + email + '.', 'success');
+        }).catch(function (err) { showBanner(view, errorMessage(err)); });
+      });
+    });
+  });
+  var add = document.getElementById('ma-add');
+  add.addEventListener('click', function () {
+    withProcessing(add, function () {
+      var email = document.getElementById('ma-email').value.trim().toLowerCase();
+      if (!/@vbschools\.com$/.test(email)) { showBanner(view, 'Enter a @vbschools.com email address.'); return; }
+      return callServer('addAdmin', {
+        email: email,
+        name: document.getElementById('ma-name').value.trim(),
+        comment: document.getElementById('ma-comment').value.trim()
+      }).then(function (fresh) {
+        drawManageAdmins(root, fresh);
+        showBanner(root.querySelector('.view'), 'Added ' + email + ' as an admin.', 'success');
+      }).catch(function (err) { showBanner(view, errorMessage(err)); });
+    });
+  });
+}
+
+/* ---------- View: My Announcements (Teacher) ---------- */
+
+function renderMyAnnouncementsView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getMyAnnouncements').then(function (items) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active" id="mineList"></div>';
+    var list = document.getElementById('mineList');
+    if (!items.length) {
+      list.innerHTML = '<div class="empty-state">You haven\'t submitted any announcements yet.</div>';
+      return;
+    }
+    items.forEach(function (a) { list.appendChild(buildFullCard(a, { canDelete: a.canEdit })); });
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+/* ---------- View: All Announcements (Admin only) ---------- */
+
+function renderAllAnnouncementsView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getAllAnnouncementsFull').then(function (items) {
+    if (!isCurrentRender(token)) return;
+    drawAllAnnouncementsTable(root, items);
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+/** 'running' | 'upcoming' | 'expired' for an announcement, by today's date. */
+function announcementStatus(a) {
+  var t = todayIso();
+  if (a.startDate && a.startDate > t) return 'upcoming';
+  if (a.endDate && a.endDate < t) return 'expired';
+  return 'running';
+}
+
+var STATUS_PILLS = {
+  running: '<span class="pill pill-ok">Running today</span>',
+  upcoming: '<span class="pill pill-wait">Upcoming</span>',
+  expired: '<span class="pill pill-muted">Expired</span>'
+};
+
+function plainPreview(html, max) {
+  var text = parseInert(html).body.textContent.replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '\u2026' : text;
+}
+
+function formatRange(a) {
+  var s = formatDateDisplay(a.startDate), e = formatDateDisplay(a.endDate);
+  return s === e ? s : s + ' \u2013 ' + e;
+}
+
+function drawAllAnnouncementsTable(root, items) {
+  var demoOff = STATE.role && STATE.role.demoEnabled === false;
+  root.innerHTML =
+    '<div class="view active admin-list-view">' +
+      (demoOff ? '<div class="banner banner-info">Demo announcements are turned off and hidden. Admin \u25B8 Enable Demo Announcements shows them again.</div>' : '') +
+      '<div class="card">' +
+        '<div class="bulk-bar">' +
+          '<label class="bulk-all"><input type="checkbox" id="allSelectAll"> Select all</label>' +
+          '<span class="muted small" id="allSelCount">' + items.length + ' announcement' + (items.length === 1 ? '' : 's') + '</span>' +
+          '<button class="btn btn-danger" id="allBulkDelete" disabled>Delete selected</button>' +
+        '</div>' +
+        (items.length
+          ? '<table class="data-table admin-table"><thead><tr>' +
+              '<th class="sel-cell"><span class="sr-only">Select</span></th><th>Title</th><th>Dates</th><th>Posted by</th><th>Status</th><th></th>' +
+            '</tr></thead><tbody>' +
+            items.map(function (a) {
+              return '<tr data-id="' + escapeHtml(a.id) + '">' +
+                '<td class="sel-cell"><input type="checkbox" class="row-select" aria-label="Select ' + escapeHtml(a.title) + '"></td>' +
+                '<td class="title-cell"><div class="row-title">' + escapeHtml(a.title) +
+                  (a.isDemo ? ' <span class="pill pill-muted">Demo</span>' : '') +
+                  (a.mediaUrl ? ' <span class="media-flag" title="Has an image or video">\uD83D\uDCCE</span>' : '') + '</div>' +
+                  '<div class="muted small">' + escapeHtml(plainPreview(a.body, 110)) + '</div></td>' +
+                '<td class="nowrap">' + escapeHtml(formatRange(a)) +
+                  (a.days ? '<div class="muted small">' + escapeHtml(daysLabel(a.days)) + '</div>' : '') + '</td>' +
+                '<td><span title="' + escapeHtml(a.submitterEmail || '') + '">' + escapeHtml(a.submitterName || '\u2014') + '</span></td>' +
+                '<td>' + STATUS_PILLS[announcementStatus(a)] + '</td>' +
+                '<td class="actions-cell">' +
+                  (a.canEdit
+                    ? '<button class="link-btn" data-edit>Edit</button><span class="link-sep">\u00B7</span><button class="link-btn link-danger" data-delete>Delete</button>'
+                    : '') +
+                '</td></tr>';
+            }).join('') +
+            '</tbody></table>'
+          : '<div class="empty-state">No announcements yet.</div>') +
+      '</div>' +
+    '</div>';
+
+  var view = root.querySelector('.view');
+  var byId = {};
+  items.forEach(function (a) { byId[a.id] = a; });
+  var selectAll = document.getElementById('allSelectAll');
+  var bulkBtn = document.getElementById('allBulkDelete');
+  var countLabel = document.getElementById('allSelCount');
+  var boxes = Array.prototype.slice.call(view.querySelectorAll('.row-select'));
+
+  function selectedIds() {
+    return boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.closest('tr').getAttribute('data-id'); });
+  }
+  function updateSelection() {
+    var n = selectedIds().length;
+    bulkBtn.disabled = n === 0;
+    bulkBtn.textContent = n ? 'Delete selected (' + n + ')' : 'Delete selected';
+    countLabel.textContent = n ? n + ' of ' + items.length + ' selected' : items.length + ' announcement' + (items.length === 1 ? '' : 's');
+    selectAll.checked = n > 0 && n === boxes.length;
+    selectAll.indeterminate = n > 0 && n < boxes.length;
+    boxes.forEach(function (b) { b.closest('tr').classList.toggle('row-selected', b.checked); });
+  }
+  boxes.forEach(function (b) { b.addEventListener('change', updateSelection); });
+  selectAll.addEventListener('change', function () {
+    boxes.forEach(function (b) { b.checked = selectAll.checked; });
+    updateSelection();
+  });
+  if (!boxes.length) selectAll.disabled = true;
+
+  bulkBtn.addEventListener('click', function () {
+    var ids = selectedIds();
+    if (!ids.length) return;
+    if (!window.confirm('Delete ' + ids.length + ' announcement' + (ids.length === 1 ? '' : 's') + '? This cannot be undone.')) return;
+    withProcessing(bulkBtn, function () {
+      return callServer('deleteAnnouncements', ids).then(function (r) {
+        return switchTab('all').then(function () {
+          showBanner(document.querySelector('#viewRoot .view'), 'Deleted ' + r.deleted + ' announcement' + (r.deleted === 1 ? '' : 's') + '.', 'success');
+        });
+      }).catch(function (err) { showBanner(view, errorMessage(err)); });
+    });
+  });
+
+  view.querySelectorAll('[data-edit]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var a = byId[btn.closest('tr').getAttribute('data-id')];
+      withProcessing(btn, function () {
+        openEditModal({
+          title: 'Edit Announcement',
+          fields: ['title', 'body', 'startDate', 'endDate', 'days', 'broadcastNotes'],
+          values: a,
+          onSave: function (updates) {
+            return callServer('updateAnnouncement', a.id, updates).then(function () {
+              return switchTab('all');
+            });
+          }
+        });
+      });
+    });
+  });
+  view.querySelectorAll('[data-delete]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var a = byId[btn.closest('tr').getAttribute('data-id')];
+      if (!window.confirm('Delete "' + a.title + '"? This cannot be undone.')) return;
+      withProcessing(btn, function () {
+        return callServer('deleteAnnouncement', a.id).then(function () {
+          return switchTab('all').then(function () {
+            showBanner(document.querySelector('#viewRoot .view'), 'Deleted "' + a.title + '".', 'success');
+          });
+        }).catch(function (err) { showBanner(view, errorMessage(err)); });
+      });
+    });
+  });
+}
+
+/* ---------- Media (Google Drive) ---------- */
+
+/** Pulls the Drive file ID out of any Drive URL format we have stored. */
+function driveFileIdFromUrl(url) {
+  var str = String(url || '');
+  var m = str.match(/\/d\/([A-Za-z0-9_-]{10,})/) || str.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  return m ? m[1] : '';
+}
+
+/**
+ * Builds a media preview element. Images use Drive's thumbnail endpoint;
+ * videos use Drive's embedded preview player. An "Open in Google Drive"
+ * link is always included, and becomes the only thing shown if the
+ * preview can't load (e.g. sharing restrictions).
+ */
+function buildMediaElement(a) {
+  if (!a.mediaUrl) return null;
+  var wrap = document.createElement('div');
+  wrap.className = 'media-preview';
+
+  var id = driveFileIdFromUrl(a.mediaUrl);
+  var openUrl = id ? 'https://drive.google.com/file/d/' + id + '/view' : a.mediaUrl;
+
+  if (id && a.mediaType === 'image') {
+    var img = document.createElement('img');
+    img.alt = 'Announcement image';
+    img.src = 'https://drive.google.com/thumbnail?id=' + id + '&sz=w1600';
+    img.addEventListener('error', function () {
+      img.remove();
+      var note = document.createElement('div');
+      note.className = 'media-fallback';
+      note.textContent = 'Image preview unavailable.';
+      wrap.insertBefore(note, wrap.firstChild);
+    });
+    wrap.appendChild(img);
+  } else if (id && a.mediaType === 'video') {
+    var frame = document.createElement('iframe');
+    frame.src = 'https://drive.google.com/file/d/' + id + '/preview';
+    frame.setAttribute('allow', 'autoplay; fullscreen');
+    frame.setAttribute('allowfullscreen', '');
+    frame.title = 'Announcement video';
+    wrap.appendChild(frame);
+  }
+
+  var link = document.createElement('a');
+  link.className = 'media-link';
+  link.href = openUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Open in Google Drive';
+  wrap.appendChild(link);
+  return wrap;
+}
+
+function buildFullCard(a, opts) {
+  var card = document.createElement('div');
+  card.className = 'card';
+
+  card.innerHTML =
+    '<h3>' + escapeHtml(a.title) + '</h3>' +
+    '<div class="meta">' +
+      formatDateDisplay(a.startDate) + ' &ndash; ' + formatDateDisplay(a.endDate) +
+      (a.days ? ' &bull; ' + escapeHtml(daysLabel(a.days)) : '') +
+      (a.submitterName ? ' &bull; <span title="' + escapeHtml(a.submitterEmail || '') + '">' + escapeHtml(a.submitterName) + '</span>' : '') +
+    '</div>' +
+    '<div class="body-content">' + a.body + '</div>' +
+    (a.broadcastNotes ? '<div class="broadcast-notes"><strong>Broadcast note:</strong> ' + escapeHtml(a.broadcastNotes) + '</div>' : '');
+
+  var media = buildMediaElement(a);
+  if (media) card.appendChild(media);
+
+  var actions = document.createElement('div');
+  actions.className = 'card-actions';
+  card.appendChild(actions);
+
+  if (a.canEdit) {
+    var editBtn = document.createElement('button');
+    editBtn.className = 'btn btn-secondary';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', function () {
+      withProcessing(editBtn, function () {
+        openEditModal({
+          title: 'Edit Announcement',
+          fields: ['title', 'body', 'startDate', 'endDate', 'days', 'broadcastNotes'],
+          values: a,
+          onSave: function (updates) {
+            return callServer('updateAnnouncement', a.id, updates).then(function () {
+              return switchTab(STATE.activeTab);
+            });
+          }
+        });
+      });
+    });
+    actions.appendChild(editBtn);
+  }
+  if (opts.canDelete) {
+    var delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-danger';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', function () {
+      if (!window.confirm('Delete "' + a.title + '"? This cannot be undone.')) return;
+      withProcessing(delBtn, function () {
+        return callServer('deleteAnnouncement', a.id).then(function () {
+          return switchTab(STATE.activeTab);
+        }).catch(function (err) {
+          showBanner(document.querySelector('.view'), errorMessage(err));
+        });
+      });
+    });
+    actions.appendChild(delBtn);
+  }
+
+  return card;
+}
+
+/* ---------- View: Today's Announcements (everyone) ---------- */
+
+function renderTodaysAnnouncementsView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+
+  function load() {
+    return callServer('getTodaysAnnouncements').then(function (data) {
+      var list = document.getElementById('todayList');
+      if (!list || !isCurrentRender(token)) return;
+      list.innerHTML = '';
+      // Older Api.gs returned a bare array; accept both while files sync.
+      var items = Array.isArray(data) ? data : (data.items || []);
+      var clubCard = Array.isArray(data) ? null : buildClubMeetingsCard(data.clubMeetings, false);
+      if (clubCard) list.appendChild(clubCard);
+      if (!items.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No announcements today.';
+        list.appendChild(empty);
+        return;
+      }
+      items.forEach(function (a) {
+        var card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML =
+          '<h3>' + escapeHtml(a.title) + '</h3>' +
+          '<div class="body-content">' + a.body + '</div>';
+        list.appendChild(card);
+      });
+    }).catch(function (err) {
+      var list = document.getElementById('todayList');
+      if (list) list.innerHTML = '<div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div>';
+    });
+  }
+
+  root.innerHTML = '<div class="view active" id="todayList"><div class="loading-spinner">Loading&hellip;</div></div>';
+
+  if (AUTO_REFRESH_MS_CLIENT > 0) {
+    STATE.refreshTimer = setInterval(load, AUTO_REFRESH_MS_CLIENT);
+  }
+  return load();
+}
+
+/* ---------- View: Broadcast Script (Anchor) ---------- */
+
+function renderBroadcastScriptView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+
+  function load() {
+    return callServer('getBroadcastScript').then(function (data) {
+      var list = document.getElementById('scriptList');
+      if (!list || !isCurrentRender(token)) return;
+      list.innerHTML = '';
+      // Older Api.gs returned a bare array; accept both while files sync.
+      var items = Array.isArray(data) ? data : (data.items || []);
+      var segments = Array.isArray(data) ? null : data.segments;
+
+      if (segments) {
+        var openingNote = segments.opening.dayType ? '' :
+          '<div class="broadcast-notes"><strong>Note to the news crew (don\'t read on air):</strong> ' +
+          'The A/B day wasn\'t found on the calendar. Check the ' +
+          '<a href="' + escapeHtml(segments.opening.calendarUrl) + '" target="_blank" rel="noopener noreferrer">rotation calendar</a> before reading.</div>';
+        list.appendChild(buildSegmentCard('Opening', segments.opening.text, false, openingNote));
+        list.appendChild(buildSegmentCard(segments.thought.title, segments.thought.texts || segments.thought.text, segments.thought.isPlaceholder,
+          segments.thought.crewNote ? crewNoteHtml(escapeHtml(segments.thought.crewNote)) : ''));
+        var scriptClubs = buildClubMeetingsCard(segments.clubMeetings, true);
+        if (scriptClubs) list.appendChild(scriptClubs);
+      }
+      if (!items.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No announcements to read today.';
+        list.appendChild(empty);
+      }
+      var tierLabels = { 1: 'Must Read', 2: 'Ends Tomorrow', 3: 'In Rotation', 4: 'If Time Allows' };
+      items.forEach(function (a) {
+        var card = document.createElement('div');
+        card.className = 'card';
+
+        var metaParts = [];
+        if (a.submitterName) metaParts.push(escapeHtml(a.submitterName));
+        metaParts.push(formatDateDisplay(a.startDate) + ' &ndash; ' + formatDateDisplay(a.endDate) +
+          (a.days ? ' (' + escapeHtml(daysLabel(a.days)) + ')' : ''));
+
+        card.innerHTML =
+          '<div>' +
+            '<h3 style="display:inline;">' + escapeHtml(a.title) + '</h3> ' +
+            '<span class="tier-badge tier-' + a.tier + '">' + tierLabels[a.tier] + '</span>' +
+          '</div>' +
+          '<div class="meta">' + metaParts.join(' &bull; ') + '</div>' +
+          (a.broadcastNotes ? '<div class="broadcast-notes"><strong>Anchor Notes:</strong> ' + escapeHtml(a.broadcastNotes) + '</div>' : '') +
+          '<div class="body-content" style="margin-top:10px;">' + a.body + '</div>';
+        var actions = document.createElement('div');
+        actions.className = 'card-actions';
+        card.appendChild(actions);
+        list.appendChild(card);
+
+        if (a.editFields && a.editFields.length) {
+          var editBtn = document.createElement('button');
+          editBtn.className = 'btn btn-secondary';
+          editBtn.textContent = 'Edit';
+          editBtn.addEventListener('click', function () {
+            withProcessing(editBtn, function () {
+              openEditModal({
+                title: a.editFields.indexOf('startDate') !== -1 ? 'Edit Announcement' : 'Edit Announcement (today only)',
+                fields: a.editFields,
+                values: a,
+                onSave: function (updates) {
+                  return callServer('updateAnnouncement', a.id, updates).then(function () {
+                    return switchTab(STATE.activeTab);
+                  });
+                }
+              });
+            });
+          });
+          actions.appendChild(editBtn);
+        }
+      });
+
+      if (segments) {
+        list.appendChild(buildSegmentCard('Closing', segments.closing.text, false, ''));
+      }
+    }).catch(function (err) {
+      var list = document.getElementById('scriptList');
+      if (list) list.innerHTML = '<div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div>';
+    });
+  }
+
+  root.innerHTML =
+    '<div class="view active script-view" id="scriptView">' +
+      '<div class="script-toolbar" role="toolbar" aria-label="Reading options">' +
+        '<button class="btn btn-secondary" id="scriptSmaller" title="Smaller text" aria-label="Smaller text">A\u2212</button>' +
+        '<span class="script-size" id="scriptSizeLabel"></span>' +
+        '<button class="btn btn-secondary" id="scriptLarger" title="Larger text" aria-label="Larger text">A+</button>' +
+        '<button class="btn btn-primary" id="scriptMaximize"></button>' +
+      '</div>' +
+      '<div id="scriptList"><div class="loading-spinner">Loading&hellip;</div></div>' +
+    '</div>';
+  wireScriptToolbar();
+
+  if (AUTO_REFRESH_MS_CLIENT > 0) {
+    STATE.refreshTimer = setInterval(load, AUTO_REFRESH_MS_CLIENT);
+  }
+  return load();
+}
+
+/* ---------- Admin ▸ Import from SharePoint ---------- */
+
+/** Splits CSV text into rows of fields (quotes, commas, and line breaks inside quotes). */
+function parseCsvText(text) {
+  var rows = [], row = [], field = '', inQuotes = false;
+  text = String(text || '').replace(/^\uFEFF/, '');
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } else { inQuotes = false; }
+      } else { field += c; }
+    } else if (c === '"') { inQuotes = true; }
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else if (c !== '\r') { field += c; }
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(function (r) { return r.some(function (f) { return String(f).trim(); }); });
+}
+
+/** SharePoint dates → YYYY-MM-DD. Handles 10/14/2026, 2026-10-14, "10/14/2026 8:00 AM",
+ * and the "9/14/2026;2026-09-14T04:00:00Z" form from older exports. */
+function parseSharePointDate(value) {
+  var s = String(value || '').trim();
+  if (!s) return '';
+  if (s.indexOf(';') !== -1) s = s.split(';')[0].trim();
+  var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) {
+    var y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return y + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2);
+  }
+  return '';
+}
+
+/** CSV text → rows for the server, cleaned like a post. Throws on a missing column. */
+function sharePointRowsFromCsv(text) {
+  var table = parseCsvText(text);
+  if (table.length < 2) throw new Error('That file has no announcements in it.');
+  var header = table[0].map(function (h) { return String(h).trim().toLowerCase(); });
+  function col(names) {
+    for (var i = 0; i < names.length; i++) {
+      var at = header.indexOf(names[i]);
+      if (at !== -1) return at;
+    }
+    return -1;
+  }
+  var c = {
+    id: col(['id']), title: col(['title']), body: col(['body']),
+    start: col(['start', 'start date']), end: col(['end', 'end date']),
+    notes: col(['broadcast notes', 'broadcastnotes']), by: col(['created by', 'author'])
+  };
+  if (c.id === -1) throw new Error('No ID column found. In SharePoint, add the ID column to the export view, then export again.');
+  ['title', 'body', 'start', 'end'].forEach(function (k) {
+    if (c[k] === -1) throw new Error('No "' + k.charAt(0).toUpperCase() + k.slice(1) + '" column found in the file.');
+  });
+  return table.slice(1).map(function (r) {
+    var get = function (i) { return i === -1 ? '' : String(r[i] == null ? '' : r[i]); };
+    return {
+      spId: get(c.id).trim(),
+      title: normalizeIfShouting(get(c.title).replace(/\s+/g, ' ').trim()),
+      body: normalizeHtmlIfShouting(sanitizePastedHtml(get(c.body))),
+      start: parseSharePointDate(get(c.start)),
+      end: parseSharePointDate(get(c.end)),
+      notes: normalizeIfShouting(get(c.notes).trim()),
+      createdBy: get(c.by).trim()
+    };
+  });
+}
+
+function renderImportView() {
+  var root = document.getElementById('viewRoot');
+  root.innerHTML =
+    '<div class="view active admin-list-view">' +
+      '<div class="card">' +
+        '<h3>Import from SharePoint (Announcements v2)</h3>' +
+        '<p class="helper-text" style="font-size:14px;">One-way sync: announcements come in from SharePoint; nothing is sent back. ' +
+          'Matching uses SharePoint\'s ID, so edits there update the same announcement here. SharePoint\'s version wins, ' +
+          'announcements deleted here stay deleted, and nothing is ever deleted by an import.</p>' +
+        '<details class="import-how"><summary>Setting up the SharePoint export</summary><ol>' +
+          '<li>In the SharePoint list view, show the <strong>ID</strong> and <strong>Created By</strong> columns.</li>' +
+          '<li>Filter the view on <strong>End is greater than or equal to [Today]</strong>, so announcements already running are included.</li>' +
+          '<li>Click <strong>Export &rarr; Export to CSV</strong>, then choose that file below.</li>' +
+        '</ol></details>' +
+        '<div class="import-pick"><input type="file" id="spFile" accept=".csv,text/csv">' +
+          '<button class="btn btn-primary" id="spPreview" disabled>Preview import</button></div>' +
+      '</div>' +
+      '<div id="spResult"></div>' +
+    '</div>';
+
+  var view = root.querySelector('.view');
+  var fileInput = document.getElementById('spFile');
+  var previewBtn = document.getElementById('spPreview');
+  var result = document.getElementById('spResult');
+  var rows = null;
+
+  fileInput.addEventListener('change', function () {
+    rows = null;
+    result.innerHTML = '';
+    previewBtn.disabled = !(fileInput.files && fileInput.files[0]);
+  });
+
+  previewBtn.addEventListener('click', function () {
+    withProcessing(previewBtn, function () {
+      var file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      return file.text().then(function (text) {
+        rows = sharePointRowsFromCsv(text);
+        return callServer('previewSharePointImport', rows);
+      }).then(function (preview) {
+        drawImportPreview(result, preview, function (btn) {
+          if (!window.confirm('Import from SharePoint now? A backup of the Announcements tab is made first.')) return;
+          withProcessing(btn, function () {
+            return callServer('applySharePointImport', rows).then(function (done) {
+              result.innerHTML = '';
+              fileInput.value = '';
+              previewBtn.disabled = true;
+              showBanner(view, done.message, 'success');
+            }).catch(function (err) { showBanner(view, errorMessage(err)); });
+          });
+        });
+      }).catch(function (err) {
+        result.innerHTML = '';
+        showBanner(view, errorMessage(err));
+      });
+    });
+  });
+}
+
+function drawImportPreview(container, p, onImport) {
+  var c = p.counts;
+  var work = c.added + c.updated + c.rekeyed;
+  var KIND = {
+    add: '<span class="pill pill-ok">New</span>',
+    update: '<span class="pill pill-wait">Update</span>',
+    same: '<span class="pill pill-muted">Unchanged</span>',
+    skip: '<span class="pill pill-danger">Skipped</span>',
+    deleted: '<span class="pill pill-muted">Deleted here</span>'
+  };
+  var shown = p.rows.filter(function (r) { return r.kind !== 'same' || r.rekeyFrom; });
+  container.innerHTML =
+    '<div class="card">' +
+      '<h3>Preview <span class="muted small">(' + p.total + ' row' + (p.total === 1 ? '' : 's') + ' in the file)</span></h3>' +
+      '<div class="import-counts">' +
+        '<span><strong>' + c.added + '</strong> new</span>' +
+        '<span><strong>' + c.updated + '</strong> updated</span>' +
+        '<span><strong>' + c.unchanged + '</strong> unchanged</span>' +
+        (c.rekeyed ? '<span><strong>' + c.rekeyed + '</strong> matched to SharePoint IDs</span>' : '') +
+        (c.skipped ? '<span class="danger-text"><strong>' + c.skipped + '</strong> skipped</span>' : '') +
+        (c.deletedHere ? '<span><strong>' + c.deletedHere + '</strong> deleted here (left deleted)</span>' : '') +
+      '</div>' +
+      (c.overwrites ? '<div class="banner banner-info">' + c.overwrites + ' update' + (c.overwrites === 1 ? '' : 's') +
+        ' will overwrite changes made here (SharePoint wins). They\'re marked below.</div>' : '') +
+      (shown.length
+        ? '<table class="data-table admin-table"><thead><tr><th></th><th>SP ID</th><th>Title</th><th>Dates</th><th>Details</th></tr></thead><tbody>' +
+          shown.map(function (r) {
+            var details = r.kind === 'update' ? 'Changes: ' + r.changes.join(', ') : (r.reason || '');
+            if (r.rekeyFrom) details += (details ? ' · ' : '') + 'Was ' + r.rekeyFrom;
+            return '<tr' + (r.overwrites ? ' class="row-warn"' : '') + '><td>' + KIND[r.kind] + '</td>' +
+              '<td class="nowrap">' + escapeHtml(r.spId || '\u2014') + '</td>' +
+              '<td>' + escapeHtml(r.title) + '</td>' +
+              '<td class="nowrap">' + escapeHtml(r.start ? formatRange({ startDate: r.start, endDate: r.end }) : '\u2014') + '</td>' +
+              '<td class="small">' + escapeHtml(details) +
+                (r.overwrites ? '<div class="warn-text">' + escapeHtml(r.overwrites) + '</div>' : '') + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<div class="empty-state small">Everything in the file already matches. Nothing to import.</div>') +
+      (work ? '<div class="import-go"><button class="btn btn-primary" id="spImport">Import ' + work + ' change' + (work === 1 ? '' : 's') + '</button></div>' : '') +
+    '</div>';
+  var go = document.getElementById('spImport');
+  if (go) go.addEventListener('click', function () { onImport(go); });
+}
+
+/* ---------- Admin ▸ Embed Codes ---------- */
+
+var EMBED_TITLE = 'Salem High School Announcements Central';
+
+/** Builds the three snippets for a live URL, starting page, and height. */
+/**
+ * Builds the three snippets for a live URL and frame height. Embed codes use
+ * only ?embed=1: longer addresses (extra parameters such as &view=) break
+ * under the district's Securly filter ("too many redirects").
+ */
+function buildEmbedCodes(url, height) {
+  var frame = '<iframe src="' + url + '?embed=1" title="' + EMBED_TITLE + '"\n' +
+    '        width="100%" height="' + height + '" style="border:0; max-width:100%;"\n' +
+    '        loading="lazy"></iframe>';
+  return {
+    canvas: '<p><a href="' + url + '" target="_blank" rel="noopener">' +
+      'Open Announcements Central in a new tab</a></p>\n' + frame,
+    sitesUrl: url + '?embed=1',
+    sitesFrame: frame
+  };
+}
+
+/** Copies text; falls back to select + copy when the clipboard API is blocked. */
+function copyText(text, field) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(field); });
+  }
+  return Promise.resolve(legacyCopy(field));
+}
+function legacyCopy(field) {
+  field.focus();
+  field.select();
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  if (!ok) throw new Error('Copy was blocked. The code is selected: press Ctrl+C.');
+}
+
+function renderEmbedCodesView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  return callServer('getEmbedInfo').then(function (info) {
+    if (!isCurrentRender(token)) return;
+    var url = info.url || 'PASTE-YOUR-EXEC-URL';
+    root.innerHTML =
+      '<div class="view active admin-list-view">' +
+        (info.url ? '' : '<div class="banner banner-error">The live address isn\'t set. In Config.gs, set WEB_APP_URL to ' +
+          'the web app\'s /exec address (Deploy \u25B8 Manage deployments), then reload. Until then the codes below say PASTE-YOUR-EXEC-URL.</div>') +
+        (info.url && !info.workspaceForm ? '<div class="banner banner-info">Tip: use the Workspace form of the address ' +
+          '(https://script.google.com/a/macros/vbschools.com/s/\u2026/exec). It avoids errors for people signed into more than one Google account.</div>' : '') +
+        '<div class="card">' +
+          '<h3>Embed Codes</h3>' +
+          '<p class="helper-text" style="font-size:14px;">Copy-ready code for putting Announcements Central on a Canvas page or a Google Site. ' +
+            'Embedded, the app has no title bar and blends into the page; staff and anchors also get an "Open the full app" link. ' +
+            'The codes use only <strong>?embed=1</strong> \u2014 a longer address (extra options like &amp;view=) breaks under Securly with \u201ctoo many redirects.\u201d</p>' +
+          '<div class="embed-options">' +
+            '<label>Live address<input type="text" id="emUrl" value="' + escapeHtml(url) + '" readonly></label>' +
+            '<label>Frame height<select id="emHeight">' +
+              [600, 800, 1000, 1200, 1500].map(function (h) {
+                return '<option value="' + h + '"' + (h === 1000 ? ' selected' : '') + '>' + h + ' px</option>';
+              }).join('') +
+            '</select></label>' +
+          '</div>' +
+        '</div>' +
+        embedSnippetCard('Canvas', 'emCanvas', 'Edit the Canvas page, switch to the HTML editor (</>), and paste. The link above the frame opens the app in a new tab if the frame won\'t load.', 6) +
+        embedSnippetCard('Google Sites \u2014 address', 'emSitesUrl', 'Insert \u25B8 Embed \u25B8 By URL, paste, then drag the corner to size it.', 1) +
+        embedSnippetCard('Google Sites \u2014 embed code', 'emSitesFrame', 'Use this on Insert \u25B8 Embed \u25B8 Embed code if the title bar still shows with the address above.', 3) +
+        '<div class="card help-page"><h3>If the frame doesn\'t load</h3><ul>' +
+          '<li><strong>"Refused to connect":</strong> the person isn\'t signed in to Google in that browser (Google\'s sign-in won\'t load inside another site). The new-tab link always works.</li>' +
+          '<li><strong>A blank frame:</strong> some browsers block Google\'s cookies inside other sites, and the Canvas Student phone app may too. Use the new-tab link.</li>' +
+          '<li><strong>Maximize</strong> on the Broadcast Script only fills the frame, not the whole screen, inside Canvas or a Site.</li>' +
+          '<li>Always embed the <strong>/exec</strong> address, never <strong>/dev</strong> (it only works for script editors).</li>' +
+        '</ul></div>' +
+      '</div>';
+
+    var view = root.querySelector('.view');
+    function refresh() {
+      var codes = buildEmbedCodes(url, document.getElementById('emHeight').value);
+      document.getElementById('emCanvas').value = codes.canvas;
+      document.getElementById('emSitesUrl').value = codes.sitesUrl;
+      document.getElementById('emSitesFrame').value = codes.sitesFrame;
+    }
+    document.getElementById('emHeight').addEventListener('change', refresh);
+    refresh();
+    view.querySelectorAll('[data-copy]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var field = document.getElementById(btn.getAttribute('data-copy'));
+        withProcessing(btn, function () {
+          return copyText(field.value, field).then(function () {
+            showBanner(view, 'Copied to the clipboard.', 'success');
+          }).catch(function (err) { showBanner(view, errorMessage(err)); });
+        });
+      });
+    });
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+function embedSnippetCard(title, id, help, rows) {
+  return '<div class="card embed-snippet">' +
+    '<div class="embed-snippet-head"><h3>' + escapeHtml(title) + '</h3>' +
+      '<button class="btn btn-secondary" data-copy="' + id + '">Copy</button></div>' +
+    '<p class="helper-text">' + escapeHtml(help) + '</p>' +
+    '<textarea id="' + id + '" rows="' + rows + '" readonly spellcheck="false"></textarea>' +
+  '</div>';
+}
+
+/* ---------- Help guides and About ---------- */
+
+/** Shows a guide from Help.html. Teacher-state callouts (data-for-state)
+ * only appear for a teacher in that approval state. */
+function renderHelpView(templateId) {
+  var root = document.getElementById('viewRoot');
+  var tpl = document.getElementById(templateId);
+  root.innerHTML = '<div class="view active"><div class="card help-page"></div></div>';
+  var page = root.querySelector('.help-page');
+  if (!tpl) {
+    page.innerHTML = '<p>This guide isn\'t available. Make sure Help.html is in the project.</p>';
+    return;
+  }
+  page.appendChild(document.importNode(tpl.content, true));
+  var state = STATE.role.isTeacher ? STATE.role.accessState : '';
+  page.querySelectorAll('[data-for-state]').forEach(function (el) {
+    if (el.getAttribute('data-for-state') !== state || STATE.role.isAdmin) el.remove();
+  });
+}
+
+function renderAboutView() {
+  var root = document.getElementById('viewRoot');
+  var token = STATE.renderToken;
+  root.innerHTML = '<div class="view active"><div class="loading-spinner">Loading&hellip;</div></div>';
+  return callServer('getAboutInfo').then(function (info) {
+    if (!isCurrentRender(token)) return;
+    var problems = info.files.filter(function (f) { return f.note; }).length;
+    root.innerHTML =
+      '<div class="view active">' +
+        '<div class="card help-page">' +
+          '<h2>About ' + escapeHtml(info.appName) + (info.release ? ' <span class="pill pill-muted">' + escapeHtml(info.release) + '</span>' : '') + '</h2>' +
+          info.credits.map(function (c) { return '<p>' + escapeHtml(c) + '</p>'; }).join('') +
+        '</div>' +
+        '<div class="card">' +
+          '<h3>File versions</h3>' +
+          (problems ? '<div class="banner banner-error">' + problems + ' file(s) look out of date. An admin can run showFileVersions in the Apps Script editor.</div>' : '') +
+          '<table class="data-table"><thead><tr><th>File</th><th>Version</th><th>Revised</th></tr></thead><tbody>' +
+          info.files.map(function (f) {
+            return '<tr><td>' + escapeHtml(f.file) + '</td><td>' + escapeHtml(f.version) + '</td><td>' + escapeHtml(f.date) +
+              (f.note ? ' <span class="muted small">(' + escapeHtml(f.note) + ')</span>' : '') + '</td></tr>';
+          }).join('') +
+          '</tbody></table>' +
+        '</div>' +
+      '</div>';
+  }).catch(function (err) {
+    if (!isCurrentRender(token)) return;
+    root.innerHTML = '<div class="view active"><div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div></div>';
+  });
+}
+
+/* ---------- Broadcast Script reading options ---------- */
+
+var SCRIPT_SIZES = [16, 18, 20, 22, 24, 28, 32, 36, 42];
+var SCRIPT_SIZE_DEFAULT = 22;
+var SCRIPT_SIZE_KEY = 'ac.scriptFontSize';
+var scriptFontSize = null; // current size; storage only remembers it between visits
+
+function getScriptFontSize() {
+  if (scriptFontSize === null) {
+    scriptFontSize = SCRIPT_SIZE_DEFAULT;
+    try {
+      var saved = parseInt(window.localStorage.getItem(SCRIPT_SIZE_KEY), 10);
+      if (SCRIPT_SIZES.indexOf(saved) !== -1) scriptFontSize = saved;
+    } catch (e) { /* storage unavailable: use default */ }
+  }
+  return scriptFontSize;
+}
+
+function setScriptFontSize(size) {
+  scriptFontSize = size;
+  try { window.localStorage.setItem(SCRIPT_SIZE_KEY, String(size)); } catch (e) { /* not remembered; still works */ }
+  var view = document.getElementById('scriptView');
+  if (view) view.style.setProperty('--script-font', size + 'px');
+  var label = document.getElementById('scriptSizeLabel');
+  if (label) label.textContent = 'Text ' + size;
+  var smaller = document.getElementById('scriptSmaller');
+  var larger = document.getElementById('scriptLarger');
+  if (smaller) smaller.disabled = size <= SCRIPT_SIZES[0];
+  if (larger) larger.disabled = size >= SCRIPT_SIZES[SCRIPT_SIZES.length - 1];
+}
+
+function stepScriptFontSize(direction) {
+  var current = getScriptFontSize();
+  var i = SCRIPT_SIZES.indexOf(current);
+  var next = SCRIPT_SIZES[Math.min(Math.max(i + direction, 0), SCRIPT_SIZES.length - 1)];
+  setScriptFontSize(next);
+}
+
+function isScriptMaximized() {
+  return document.body.classList.contains('script-maximized');
+}
+
+/** Maximized reading mode: hides the header and tabs so the script fills
+ * the window, and asks the browser for full screen when it's allowed. */
+function setScriptMaximized(on) {
+  if (on === isScriptMaximized()) return;
+  document.body.classList.toggle('script-maximized', on);
+  var btn = document.getElementById('scriptMaximize');
+  if (btn) btn.textContent = on ? 'Exit Maximize' : 'Maximize';
+  try {
+    if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(function () { /* not allowed here; reading mode still works */ });
+    } else if (!on && document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(function () {});
+    }
+  } catch (e) { /* ignore */ }
+  window.scrollTo(0, 0);
+}
+
+function wireScriptToolbar() {
+  setScriptFontSize(getScriptFontSize());
+  var btn = document.getElementById('scriptMaximize');
+  btn.textContent = isScriptMaximized() ? 'Exit Maximize' : 'Maximize';
+  btn.addEventListener('click', function () {
+    withProcessing(btn, function () { setScriptMaximized(!isScriptMaximized()); });
+  });
+  var smaller = document.getElementById('scriptSmaller');
+  var larger = document.getElementById('scriptLarger');
+  smaller.addEventListener('click', function () {
+    withProcessing(smaller, function () { stepScriptFontSize(-1); });
+  });
+  larger.addEventListener('click', function () {
+    withProcessing(larger, function () { stepScriptFontSize(1); });
+  });
+}
+
+// Esc leaves maximized mode (unless the edit dialog is open — Esc is
+// left alone there). Leaving browser full screen leaves it too.
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Escape' || !isScriptMaximized()) return;
+  if (document.getElementById('editModalOverlay').classList.contains('active')) return;
+  setScriptMaximized(false);
+});
+document.addEventListener('fullscreenchange', function () {
+  if (!document.fullscreenElement && isScriptMaximized()) setScriptMaximized(false);
+});
+
+/**
+ * Today's club meetings card, grouped Lunch / After School.
+ * forScript: Broadcast Script style (a script section that also says
+ * "No club meetings today."). Otherwise (Today's Announcements) the card
+ * only appears when there are meetings. Returns null when nothing to show.
+ */
+function buildClubMeetingsCard(clubs, forScript) {
+  if (!clubs || !clubs.enabled) return null;
+  if (!clubs.count && !forScript) return null;
+  var card = document.createElement('div');
+  card.className = 'card club-card' + (forScript ? ' script-segment' : '');
+  var html = '<h3>' + escapeHtml(clubs.title) + '</h3>';
+  if (!clubs.count) {
+    html += '<div class="segment-text is-placeholder">' +
+      (clubs.error ? 'Club meetings could not be loaded today.' : 'No club meetings today.') + '</div>';
+  } else {
+    clubs.groups.forEach(function (g) {
+      html += '<div class="club-group"><div class="club-when">' + escapeHtml(g.when) + '</div><ul class="club-list">' +
+        g.meetings.map(function (m) {
+          return '<li><span class="club-title">' + escapeHtml(m.title) + '</span>' +
+            (m.location ? '<span class="club-location"> — ' + escapeHtml(m.location) + '</span>' : '') + '</li>';
+        }).join('') + '</ul></div>';
+    });
+  }
+  card.innerHTML = html;
+  return card;
+}
+
+/** Yellow "don't read on air" note for the news crew. messageHtml is already escaped. */
+function crewNoteHtml(messageHtml) {
+  return '<div class="broadcast-notes"><strong>Note to the news crew (don\'t read on air):</strong> ' + messageHtml + '</div>';
+}
+
+/** A read-aloud block of the script (opening, thought, closing). */
+/** text may be one string or a list (each becomes its own read-aloud line). */
+function buildSegmentCard(label, text, isPlaceholder, extraHtml) {
+  var card = document.createElement('div');
+  card.className = 'card script-segment';
+  var lines = Array.isArray(text) ? text : [text];
+  card.innerHTML =
+    '<h3>' + escapeHtml(label) + '</h3>' +
+    lines.map(function (line) {
+      return '<div class="segment-text' + (isPlaceholder ? ' is-placeholder' : '') + '">' + escapeHtml(line) + '</div>';
+    }).join('') +
+    (extraHtml || '');
+  return card;
+}
+
+/* ---------- Shared edit modal ---------- */
+/* Note: AUTO_REFRESH_MS_CLIENT is defined inline in Index.html, injected
+   directly from Config.gs's AUTO_REFRESH_MS so the two never drift apart. */
+
+function openEditModal(config) {
+  var overlay = document.getElementById('editModalOverlay');
+  var titleEl = document.getElementById('editModalTitle');
+  var bodyEl = document.getElementById('editModalBody');
+  var saveBtn = document.getElementById('editModalSave');
+  var cancelBtn = document.getElementById('editModalCancel');
+
+  titleEl.textContent = config.title;
+  bodyEl.innerHTML = '';
+
+  var bodyEditor = null;
+
+  config.fields.forEach(function (field) {
+    var wrap = document.createElement('div');
+    if (field === 'title') {
+      wrap.innerHTML = '<label>Title *</label><input type="text" id="m-title" maxlength="255">';
+      bodyEl.appendChild(wrap);
+      document.getElementById('m-title').value = config.values.title || '';
+    } else if (field === 'body') {
+      wrap.innerHTML = '<label>Body *</label><div id="m-body-mount"></div>';
+      bodyEl.appendChild(wrap);
+      bodyEditor = createRichTextEditor(document.getElementById('m-body-mount'), config.values.body || '');
+    } else if (field === 'broadcastNotes') {
+      wrap.innerHTML = '<label>Broadcast Notes</label><input type="text" id="m-notes" maxlength="255">';
+      bodyEl.appendChild(wrap);
+      document.getElementById('m-notes').value = config.values.broadcastNotes || '';
+    } else if (field === 'startDate') {
+      wrap.innerHTML = '<label>Start *</label><input type="date" id="m-start">';
+      bodyEl.appendChild(wrap);
+      document.getElementById('m-start').value = config.values.startDate || '';
+    } else if (field === 'endDate') {
+      wrap.innerHTML = '<label>End *</label><input type="date" id="m-end">';
+      bodyEl.appendChild(wrap);
+      document.getElementById('m-end').value = config.values.endDate || '';
+    } else if (field === 'days') {
+      wrap.innerHTML = daysPickerHtml('m-', config.values.days || '');
+      bodyEl.appendChild(wrap);
+      wireDaysPicker('m-');
+    }
+  });
+
+  function close() {
+    overlay.classList.remove('active');
+    saveBtn.onclick = null;
+    cancelBtn.onclick = null;
+  }
+
+  cancelBtn.onclick = function () {
+    withProcessing(cancelBtn, close);
+  };
+
+  saveBtn.onclick = function () {
+    withProcessing(saveBtn, function () {
+      var updates = {};
+      if (config.fields.indexOf('title') !== -1) {
+        var t = normalizeIfShouting(document.getElementById('m-title').value.trim());
+        if (!t) { showBanner(bodyEl, 'Title is required.'); return; }
+        updates.title = t;
+      }
+      if (config.fields.indexOf('body') !== -1) {
+        if (bodyEditor.isEmpty()) { showBanner(bodyEl, 'Body is required.'); return; }
+        updates.body = normalizeHtmlIfShouting(bodyEditor.getHtml());
+      }
+      if (config.fields.indexOf('broadcastNotes') !== -1) {
+        updates.broadcastNotes = normalizeIfShouting(document.getElementById('m-notes').value.trim());
+      }
+      if (config.fields.indexOf('startDate') !== -1) {
+        updates.startDate = document.getElementById('m-start').value;
+        if (!updates.startDate) { showBanner(bodyEl, 'Start date is required.'); return; }
+      }
+      if (config.fields.indexOf('endDate') !== -1) {
+        updates.endDate = document.getElementById('m-end').value;
+        if (!updates.endDate) { showBanner(bodyEl, 'End date is required.'); return; }
+      }
+      if (config.fields.indexOf('days') !== -1) {
+        var editDays = readDaysPicker('m-');
+        if (editDays.error) { showBanner(bodyEl, editDays.error); return; }
+        updates.days = editDays.days;
+        if (updates.startDate && updates.endDate && !daysFitRange(updates.startDate, updates.endDate, updates.days)) {
+          showBanner(bodyEl, 'None of the chosen days fall between the Start and End dates.');
+          return;
+        }
+      }
+      if (updates.startDate && updates.endDate && updates.endDate < updates.startDate) {
+        showBanner(bodyEl, 'End Date cannot be before Start Date.');
+        return;
+      }
+
+      return config.onSave(updates).then(function () {
+        close();
+      }).catch(function (err) {
+        showBanner(bodyEl, errorMessage(err));
+      });
+    });
+  };
+
+  overlay.classList.add('active');
+}
+
+// Last line of JavaScript.html: if this runs, the whole file loaded.
+// (Checked by the startup check in Index.html.)
+window.__acScriptLoaded = true;
+</script>
