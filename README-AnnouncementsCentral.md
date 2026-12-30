@@ -1,8 +1,8 @@
 # Announcements Central
 
 FILE: README-AnnouncementsCentral.md
-REVISION: v3.5.4
-Last updated: 2026-11-03
+REVISION: v3.6.1
+Last updated: 2026-12-30
 
 A Google Apps Script web app where Salem High School staff post daily announcements, students read Today's Announcements, and the news crew reads the Broadcast Script for the 7:20 AM broadcast on Channel 21. It replaces the Power Apps version. All data lives in one Google Sheet; the script is bound to that Sheet.
 
@@ -19,20 +19,20 @@ A Google Apps Script web app where Salem High School staff post daily announceme
 | Config.gs | v3.6.3 | All school-specific settings (see below) |
 | Auth.gs | v3.4.2 | Works out each user's role: domain, Admins / Anchors tabs, approval state, Viewing as |
 | Access.gs | v3.2.1 | Staff approval: profiles, Staff Access, Manage Admins, Viewing as, Log, `setupStaffAccess()` |
-| SheetService.gs | v3.4.1 | Reads the Announcements tab (hides demo rows when off); date helpers |
+| SheetService.gs | v3.5.1 | Reads the Announcements tab (hides demo rows when off); date helpers |
 | RotationService.gs | v3.3.1 | Broadcast Script tier rotation and 12-item cap |
-| Sanitize.gs | v3.2.1 | Server-side HTML clean-up for announcement bodies |
+| Sanitize.gs | v3.3.1 | Server-side HTML clean-up for announcement bodies |
 | DriveService.gs | v3.2.2 | Image/video uploads to Drive (approved teachers only) |
-| Api.gs | v3.6.1 | Everything the browser calls: read, post, edit, delete |
+| Api.gs | v3.7.1 | Everything the browser calls: read, post, edit, delete |
 | TestData.gs | v3.2.1 | Demo announcements: on/off switch and date refresh |
-| SharePointImport.gs | v3.1.1 | Admin ▸ Import from SharePoint: one-way sync from Announcements v2 (CSV), matched by SharePoint ID |
+| SharePointImport.gs | v3.2.1 | Admin ▸ Import from SharePoint: one-way sync from Announcements v2 (CSV), matched by SharePoint ID |
 | ClubMeetings.gs | v3.1.1 | Today's club meetings from the Sponsor Console's club calendar |
-| DocExport.gs | v3.5.2 | Google Docs mirror of Today's Announcements and the Broadcast Script |
+| DocExport.gs | v3.6.1 | Google Docs mirror of Today's Announcements and the Broadcast Script |
 | ScriptSegments.gs | v3.3.2 | Broadcast Script opening (date + A/B day), Sunny's Thought of the Day, closing; Sunny's Thoughts re-dating tools |
 | Index.html | v3.6.3 | Page shell; startup check (shows why the app didn't start instead of loading forever) ; site banner |
 | Help.html | v3.4.2 | Help ▾ guides: Teacher, News Anchor, Admin (edit the wording here) |
 | Stylesheet.html | v3.7.2 | All styles |
-| JavaScript.html | v3.7.4 | Browser code: tabs and dropdown menus, rich text editor, paste clean-up, caps fixer, views |
+| JavaScript.html | v3.8.1 | Browser code: tabs and dropdown menus, rich text editor, paste clean-up, caps fixer, views |
 | appsscript.json | — | Manifest (no header; JSON doesn't allow comments) |
 
 **Demo announcements:** rows whose ID starts with `TEST-` or `IMPORT-`. Admin ▸ Disable Demo Announcements hides them everywhere (app, Broadcast Script, Docs) until re-enabled; real announcements should use other IDs (e.g. `SP-` for the SharePoint import).
@@ -111,7 +111,7 @@ Adapted from the Club Sponsor Console. Students and anchors are not affected.
 - **Caps fixer:** ALL-CAPS titles, bodies, and notes become sentence case. School acronyms (VHSL, NHS, PSAT…) stay uppercase; days, months, Salem, and SunDevil(s) are capitalized. May/March are only capitalized before a date number; SAT/ACT only before words like "test" or "scores". Word lists are at the top of the caps section in JavaScript.html.
 - **Media:** saved to the Drive folder "Announcements Central - Media", shared as "anyone at VBCPS with the link". Images preview with Drive's thumbnail; videos use Drive's player; an "Open in Google Drive" link is always shown. Media appears only in All Announcements and My Announcements.
 - **Deleting** marks the row Deleted; it stays in the Sheet.
-- **Edits** are checked on the server (dates present and in order, title and body not empty) before anything is written. Titles and notes are stored as plain text, never as formulas.
+- **Edits** are checked on the server (dates present and in order, title and body not empty) before anything is written. Titles, bodies, and notes are stored as text, never as formulas.
 
 ## Help
 
@@ -248,5 +248,5 @@ See `TODO.md` for the full list. Highlights:
 
 - Images inline and video links on Today's Announcements (web app and Today's Doc).
 - A manual "refresh the Docs" option (staff link in the Docs and/or a Sheet menu) — under consideration.
-- Code review follow-ups: sanitizing bodies when read, caching, replacing/removing media.
+- Code review follow-ups: caching, replacing/removing media.
 - V3: package with the Club Calendar Console, the Student Slideshow, Lunch Pre-Order and others.

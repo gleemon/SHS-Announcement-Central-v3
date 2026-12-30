@@ -1,17 +1,17 @@
 /**
  * File: SheetService.gs
- * Version: v3.4.1
- * Revision date: 2026-10-28
+ * Version: v3.5.1
+ * Revision date: 2026-12-30
  * Changes (last 3 update days):
+ *   2026-12-30 — Bodies are sanitized when read; validIso_() moved here from the import.
  *   2026-10-28 — Days column (N): an announcement can run only on chosen weekdays
  *                (Mon–Fri) between its Start and End. isActiveToday_() checks the day.
  *   2026-10-27 — Demo announcements hidden while turned off; old "Rev 1.1" note removed.
- *   2026-10-09 — Version header; blank or invalid Timestamp / LastEditedAt cells read safely.
  */
 
 // Version registry for showFileVersions() in Code.gs. Keep in sync with the header above.
 var FILE_VERSIONS_ = FILE_VERSIONS_ || {};
-FILE_VERSIONS_['SheetService.gs'] = { version: 'v3.4.1', date: '2026-10-28' };
+FILE_VERSIONS_['SheetService.gs'] = { version: 'v3.5.1', date: '2026-12-30' };
 
 /**
  * ============================================================
@@ -50,7 +50,7 @@ function rowToAnnouncement_(row) {
   return {
     id: String(row[COL.ID]),
     title: String(row[COL.TITLE] || ''),
-    body: String(row[COL.BODY] || ''),
+    body: sanitizeHtml_(String(row[COL.BODY] || '')), // rows can be typed straight into the Sheet
     startDate: toIsoDate_(row[COL.START_DATE]),
     endDate: toIsoDate_(row[COL.END_DATE]),
     broadcastNotes: String(row[COL.BROADCAST_NOTES] || ''),
@@ -135,6 +135,14 @@ function toIsoDate_(value) {
   const m = ('0' + (d.getMonth() + 1)).slice(-2);
   const day = ('0' + d.getDate()).slice(-2);
   return y + '-' + m + '-' + day;
+}
+
+/** Strict YYYY-MM-DD check for dates sent by the browser; '' if it isn't one. */
+function validIso_(s) {
+  s = String(s || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+  const d = dateOnly_(s);
+  return isNaN(d.getTime()) ? '' : toIsoDate_(d);
 }
 
 /** Same idea as toIsoDate_, but for full timestamp columns (Timestamp,

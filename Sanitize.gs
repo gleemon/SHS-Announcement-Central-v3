@@ -1,12 +1,14 @@
 /**
  * File: Sanitize.gs
- * Version: v3.2.1
- * Revision date: 2026-10-09
+ * Version: v3.3.1
+ * Revision date: 2026-12-30
+ * Changes (last 3 update days):
+ *   2026-12-30 — Stray "<" characters become text, so broken HTML can't form a new tag.
  */
 
 // Version registry for showFileVersions() in Code.gs. Keep in sync with the header above.
 var FILE_VERSIONS_ = FILE_VERSIONS_ || {};
-FILE_VERSIONS_['Sanitize.gs'] = { version: 'v3.2.1', date: '2026-10-09' };
+FILE_VERSIONS_['Sanitize.gs'] = { version: 'v3.3.1', date: '2026-12-30' };
 
 /**
  * Rev 1.1 — 2026-09-17 — Added <p> (paragraph) and <div> to the allowed
@@ -33,11 +35,13 @@ function sanitizeHtml_(html) {
 
   // Strip script/style blocks (with content) and HTML comments outright.
   html = html.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '');
-  html = html.replace(/<!--[\s\S]*?-->/g, '');
+  html = html.replace(/<!--[\s\S]*?-->|<[!?][^>]*>/g, '');
 
   // Walk every tag; drop anything not on the allow-list, strip all
-  // attributes except a validated href on <a>.
-  html = html.replace(/<\/?([a-zA-Z0-9]+)([^>]*)>/g, function (match, tagName, attrs) {
+  // attributes except a validated href on <a>. A "<" that isn't part of a
+  // complete tag becomes text, so leftovers can't join up into a new tag.
+  html = html.replace(/<\/?([a-zA-Z0-9]+)([^>]*)>|</g, function (match, tagName, attrs) {
+    if (!tagName) return '&lt;';
     const tag = tagName.toUpperCase();
     if (ALLOWED_TAGS_.indexOf(tag) === -1) return '';
 
