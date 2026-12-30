@@ -1,6 +1,6 @@
 # Announcements Central — To-Do List
 
-**File:** TODO.md &nbsp;|&nbsp; **Version:** v3.6.2 &nbsp;|&nbsp; **Revision date:** 2026-11-03
+**File:** TODO.md &nbsp;|&nbsp; **Version:** v3.7.1 &nbsp;|&nbsp; **Revision date:** 2026-12-30
 
 ## Go-live checklist
 
@@ -73,8 +73,6 @@
 ## From the code review (not yet done)
 
 **Medium**
-- [ ] Sanitize announcement bodies when they're read, so rows typed or
-      pasted directly into the Sheet can't inject code.
 - [ ] Cache Today's Announcements and role lookups to cut load time and
       stay under Apps Script's concurrent-execution limits.
 - [ ] Media: allow replacing/removing an image after posting; move the
@@ -138,3 +136,5 @@
 - [x] Student access: students use the web app through a Google Sites page
       embed (works natively; keep embedding allowed in `Code.gs`). The
       Today's Announcements Doc stays in use via Publish to Web in Canvas.
+- [x] Sanitize announcement bodies when they're read, so rows typed or
+      pasted directly into the Sheet can't inject code.

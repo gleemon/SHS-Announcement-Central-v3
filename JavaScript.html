@@ -1,8 +1,9 @@
 <!--
   File: JavaScript.html
-  Version: v3.7.4
-  Revision date: 2026-11-03
+  Version: v3.8.1
+  Revision date: 2026-12-30
   Changes (last 3 update days):
+    2026-12-30 — A failed refresh keeps the script on screen; quotes escaped in attributes.
     2026-11-03 — Broadcast Script: every Sunny's Thought dated today is shown; crew note
                  when none is. Embed mode: ?view=<page> opens that page first; staff and
                  anchors get an "Open the full app ↗" link. Admin ▸ Embed Codes builds
@@ -10,8 +11,6 @@
                  (longer addresses break under Securly).
     2026-10-28 — "Runs on" certain weekdays (Post and edit forms; days shown in lists
                  and the script); General Notes: Devos bullet, in-app links.
-    2026-10-27 — Import from SharePoint; All Announcements table with bulk delete; demo
-                 menu items; My Profile ▾ menu; approval-off note.
 -->
 <script>
 /* ============================================================
@@ -79,7 +78,7 @@ function callServer(fnName) {
 function escapeHtml(str) {
   var div = document.createElement('div');
   div.textContent = str == null ? '' : String(str);
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, '&quot;'); // also used inside attributes
 }
 
 function formatDateDisplay(isoDate) {
@@ -125,6 +124,17 @@ function showBanner(container, message, type) {
 function errorMessage(err) {
   if (!err) return 'Something went wrong. Please try again.';
   return err.message || String(err);
+}
+
+/** Load or auto-refresh failed: keep what's on screen if there is any. */
+function showLoadError(listId, token, err) {
+  var list = document.getElementById(listId);
+  if (!list || !isCurrentRender(token)) return;
+  if (list.querySelector('.card, .empty-state')) {
+    showBanner(list, 'Could not refresh, so this may be out of date. Trying again automatically. (' + errorMessage(err) + ')');
+  } else {
+    list.innerHTML = '<div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div>';
+  }
 }
 
 /* ---------- Pasted-HTML sanitizer ----------
@@ -1438,10 +1448,7 @@ function renderTodaysAnnouncementsView() {
           '<div class="body-content">' + a.body + '</div>';
         list.appendChild(card);
       });
-    }).catch(function (err) {
-      var list = document.getElementById('todayList');
-      if (list) list.innerHTML = '<div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div>';
-    });
+    }).catch(function (err) { showLoadError('todayList', token, err); });
   }
 
   root.innerHTML = '<div class="view active" id="todayList"><div class="loading-spinner">Loading&hellip;</div></div>';
@@ -1532,10 +1539,7 @@ function renderBroadcastScriptView() {
       if (segments) {
         list.appendChild(buildSegmentCard('Closing', segments.closing.text, false, ''));
       }
-    }).catch(function (err) {
-      var list = document.getElementById('scriptList');
-      if (list) list.innerHTML = '<div class="banner banner-error">' + escapeHtml(errorMessage(err)) + '</div>';
-    });
+    }).catch(function (err) { showLoadError('scriptList', token, err); });
   }
 
   root.innerHTML =

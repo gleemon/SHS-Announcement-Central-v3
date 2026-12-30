@@ -1,7 +1,9 @@
 /**
  * File: SharePointImport.gs
- * Version: v3.1.1
- * Revision date: 2026-10-27
+ * Version: v3.2.1
+ * Revision date: 2026-12-30
+ * Changes (last 3 update days):
+ *   2026-12-30 — Bodies are stored as text, never formulas.
  * Changes (v3.1.1):
  *   - New file. Admin ▸ Import from SharePoint: one-way sync from the
  *     Announcements v2 SharePoint list (CSV export) with ID-based dedup.
@@ -9,7 +11,7 @@
 
 // Version registry for showFileVersions() in Code.gs. Keep in sync with the header above.
 var FILE_VERSIONS_ = FILE_VERSIONS_ || {};
-FILE_VERSIONS_['SharePointImport.gs'] = { version: 'v3.1.1', date: '2026-10-27' };
+FILE_VERSIONS_['SharePointImport.gs'] = { version: 'v3.2.1', date: '2026-12-30' };
 
 /**
  * ============================================================
@@ -72,7 +74,7 @@ function applySharePointImport(rows) {
       const r = a.incoming;
       if (a.kind === 'add') {
         sheet.appendRow([
-          a.newId, sheetSafe_(r.title), r.body, r.start, r.end, sheetSafe_(r.notes),
+          a.newId, sheetSafe_(r.title), sheetSafe_(r.body), r.start, r.end, sheetSafe_(r.notes),
           '', '', r.submitter, now, STATUS_ACTIVE, SP_IMPORTER_, now
         ]);
         return;
@@ -81,7 +83,7 @@ function applySharePointImport(rows) {
       if (a.newId) sheet.getRange(sheetRow, COL.ID + 1).setValue(a.newId);          // legacy re-key
       if (a.kind === 'update') {
         sheet.getRange(sheetRow, COL.TITLE + 1, 1, 5).setValues([[
-          sheetSafe_(r.title), r.body, r.start, r.end, sheetSafe_(a.finalNotes)
+          sheetSafe_(r.title), sheetSafe_(r.body), r.start, r.end, sheetSafe_(a.finalNotes)
         ]]);
         if (a.finalSubmitter !== a.existing.submitterEmail) {
           sheet.getRange(sheetRow, COL.SUBMITTER_EMAIL + 1).setValue(a.finalSubmitter);
@@ -224,13 +226,6 @@ function cleanIncomingRow_(raw, nameToEmail) {
   else if (!r.start || !r.end) r.problem = 'Missing or unreadable Start / End date';
   else if (r.end < r.start) r.problem = 'End date is before Start date';
   return r;
-}
-
-function validIso_(s) {
-  s = String(s || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
-  const d = dateOnly_(s);
-  return isNaN(d.getTime()) ? '' : toIsoDate_(d);
 }
 
 function htmlHasText_(html) {

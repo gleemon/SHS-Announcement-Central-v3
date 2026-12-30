@@ -1,18 +1,17 @@
 /**
  * File: DocExport.gs
- * Version: v3.5.2
- * Revision date: 2026-11-03
+ * Version: v3.6.1
+ * Revision date: 2026-12-30
  * Changes (last 3 update days):
+ *   2026-12-30 — Changes made during a rebuild get their own; a saved Doc is never replaced.
  *   2026-11-03 — Broadcast Script Doc: every Sunny's Thought dated today is shown; a crew
  *                note when none is dated today.
  *   2026-10-28 — Posted-by line shows run days for announcements limited to certain days.
- *   2026-10-22 — Cards in both Docs; club meetings in both Docs; section headings share the
- *                title style; header reads "Updated: <date> at <time>".
  */
 
 // Version registry for showFileVersions() in Code.gs. Keep in sync with the header above.
 var FILE_VERSIONS_ = FILE_VERSIONS_ || {};
-FILE_VERSIONS_['DocExport.gs'] = { version: 'v3.5.2', date: '2026-11-03' };
+FILE_VERSIONS_['DocExport.gs'] = { version: 'v3.6.1', date: '2026-12-30' };
 
 /**
  * ============================================================
@@ -89,7 +88,8 @@ function rebuildAnnouncementDocs() {
   // One rebuild at a time, so two overlapping runs can't interleave content.
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) {
-    console.warn('Another Doc rebuild is running; skipping this one.');
+    console.warn('The script is busy (another rebuild or an import); trying again shortly.');
+    scheduleDocRebuild_();
     return;
   }
   try {
@@ -128,18 +128,14 @@ function scheduleDocRebuild_() {
     const props = PropertiesService.getScriptProperties();
     if (!props.getProperty(DOC_PROP_TODAY_)) return; // Docs not set up yet
 
-    const lock = LockService.getScriptLock();
-    if (!lock.tryLock(5 * 1000)) return;
-    try {
-      const pending = ScriptApp.getProjectTriggers().some(function (t) {
-        return t.getHandlerFunction() === 'runScheduledDocRebuild';
-      });
-      if (!pending) {
-        ScriptApp.newTrigger('runScheduledDocRebuild')
-          .timeBased().after(DOC_REBUILD_DELAY_MS).create();
-      }
-    } finally {
-      lock.releaseLock();
+    // No lock here: a running rebuild holds it for a while, and waiting on it
+    // used to drop this change. Worst case without it is one extra rebuild.
+    const pending = ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === 'runScheduledDocRebuild';
+    });
+    if (!pending) {
+      ScriptApp.newTrigger('runScheduledDocRebuild')
+        .timeBased().after(DOC_REBUILD_DELAY_MS).create();
     }
   } catch (err) {
     console.warn('Could not schedule a Doc rebuild: ' + err);
@@ -170,10 +166,18 @@ function requireScriptOwner_() {
 function getOrCreateDoc_(propKey, title, props) {
   const id = props.getProperty(propKey);
   if (id) {
+    // Never replace a saved Doc: shared links and the Canvas embed point at it.
     try {
       return DocumentApp.openById(id);
     } catch (err) {
-      console.warn('Stored Doc for ' + propKey + ' could not be opened (' + err + '). Creating a new one.');
+      console.warn('Could not open ' + propKey + ' (' + err + '). Trying once more.');
+    }
+    Utilities.sleep(5000);
+    try {
+      return DocumentApp.openById(id);
+    } catch (err) {
+      throw new Error('Could not open the Doc saved as ' + propKey + ' (' + err + '). If it was deleted, remove ' +
+        propKey + ' in Project Settings > Script Properties, then run setupAnnouncementDocs() for a new Doc and link.');
     }
   }
   const doc = DocumentApp.create(title);

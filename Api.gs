@@ -1,18 +1,18 @@
 /**
  * File: Api.gs
- * Version: v3.6.1
- * Revision date: 2026-10-28
+ * Version: v3.7.1
+ * Revision date: 2026-12-30
  * Changes (last 3 update days):
+ *   2026-12-30 — Posts and edits share cleanSchedule_(); bodies are stored as text, never formulas.
  *   2026-10-28 — Run days: posts and full edits accept Days (Mon–Fri, blank =
  *                every day), checked against Start / End; lists return days.
  *   2026-10-27 — deleteAnnouncements(ids) bulk delete; isDemo flag on All
  *                Announcements rows; "add your name" points to My Profile.
- *   2026-10-22 — getTodaysAnnouncements returns { items, clubMeetings }.
  */
 
 // Version registry for showFileVersions() in Code.gs. Keep in sync with the header above.
 var FILE_VERSIONS_ = FILE_VERSIONS_ || {};
-FILE_VERSIONS_['Api.gs'] = { version: 'v3.6.1', date: '2026-10-28' };
+FILE_VERSIONS_['Api.gs'] = { version: 'v3.7.1', date: '2026-12-30' };
 
 /**
  * ============================================================
@@ -47,6 +47,17 @@ function sortAdminList_(list) {
   upcoming.sort(function (a, b) { return dateOnly_(a.endDate) - dateOnly_(b.endDate); });
   expired.sort(function (a, b) { return dateOnly_(b.endDate) - dateOnly_(a.endDate); });
   return upcoming.concat(expired);
+}
+
+/** Checks dates and run days from the browser. Returns clean values or throws. */
+function cleanSchedule_(startDate, endDate, days) {
+  const out = { startDate: validIso_(startDate), endDate: validIso_(endDate), days: normalizeDays_(days) };
+  if (!out.startDate || !out.endDate) throw new Error('Please choose valid Start and End dates.');
+  if (out.endDate < out.startDate) throw new Error('End Date cannot be before Start Date.');
+  if (!daysFitRange_(out.startDate, out.endDate, out.days)) {
+    throw new Error('None of the chosen days fall between the Start and End dates.');
+  }
+  return out;
 }
 
 /** Labels column N "Days" the first time any announcement uses it. */
@@ -238,19 +249,10 @@ function submitAnnouncement(payload) {
   const title = sanitizePlainText_(payload.title);
   const broadcastNotes = sanitizePlainText_(payload.broadcastNotes);
   const body = sanitizeHtml_(payload.body);
-  const startDate = payload.startDate;
-  const endDate = payload.endDate;
 
   if (!title) throw new Error('Title is required.');
   if (!body) throw new Error('Body is required.');
-  if (!startDate || !endDate) throw new Error('Start and End dates are required.');
-  if (dateOnly_(endDate) < dateOnly_(startDate)) {
-    throw new Error('End Date cannot be before Start Date.');
-  }
-  const days = normalizeDays_(payload.days);
-  if (!daysFitRange_(startDate, endDate, days)) {
-    throw new Error('None of the chosen days fall between the Start and End dates.');
-  }
+  const { startDate, endDate, days } = cleanSchedule_(payload.startDate, payload.endDate, payload.days);
 
   let mediaUrl = '';
   let mediaType = '';
@@ -265,7 +267,7 @@ function submitAnnouncement(payload) {
   const now = new Date();
 
   sheet.appendRow([
-    id, sheetSafe_(title), body, startDate, endDate, sheetSafe_(broadcastNotes),
+    id, sheetSafe_(title), sheetSafe_(body), startDate, endDate, sheetSafe_(broadcastNotes),
     mediaUrl, mediaType, role.email, now, STATUS_ACTIVE, '', '', days
   ]);
   if (days) ensureDaysHeader_(sheet);
@@ -311,22 +313,13 @@ function updateAnnouncement(id, updates) {
   }
 
   // Validate everything before writing anything.
-  if (allowedFields.indexOf('startDate') !== -1 && ('startDate' in updates || 'endDate' in updates)) {
-    const newStart = 'startDate' in updates ? updates.startDate : existing.startDate;
-    const newEnd = 'endDate' in updates ? updates.endDate : existing.endDate;
-    if (!newStart || !newEnd) throw new Error('Start and End dates are required.');
-    if (isNaN(dateOnly_(newStart).getTime()) || isNaN(dateOnly_(newEnd).getTime())) {
-      throw new Error('Please choose valid Start and End dates.');
-    }
-    if (dateOnly_(newEnd) < dateOnly_(newStart)) throw new Error('End Date cannot be before Start Date.');
-  }
-  if (allowedFields.indexOf('days') !== -1 && ('days' in updates || 'startDate' in updates || 'endDate' in updates)) {
-    const finalDays = 'days' in updates ? normalizeDays_(updates.days) : existing.days;
-    const finalStart = 'startDate' in updates ? updates.startDate : existing.startDate;
-    const finalEnd = 'endDate' in updates ? updates.endDate : existing.endDate;
-    if (!daysFitRange_(finalStart, finalEnd, finalDays)) {
-      throw new Error('None of the chosen days fall between the Start and End dates.');
-    }
+  const scheduleFields = ['startDate', 'endDate', 'days'].filter(function (f) {
+    return f in updates && allowedFields.indexOf(f) !== -1;
+  });
+  if (scheduleFields.length) {
+    const merged = Object.assign({}, existing, updates);
+    const clean = cleanSchedule_(merged.startDate, merged.endDate, merged.days);
+    scheduleFields.forEach(function (f) { updates[f] = clean[f]; });
   }
   if ('title' in updates && allowedFields.indexOf('title') !== -1 && !sanitizePlainText_(updates.title)) {
     throw new Error('Title is required.');
@@ -344,7 +337,7 @@ function updateAnnouncement(id, updates) {
     if (field === 'title' || field === 'broadcastNotes') {
       value = sheetSafe_(sanitizePlainText_(value));
     } else if (field === 'body') {
-      value = sanitizeHtml_(value);
+      value = sheetSafe_(sanitizeHtml_(value));
     }
 
     switch (field) {
@@ -354,7 +347,6 @@ function updateAnnouncement(id, updates) {
       case 'endDate': sheet.getRange(sheetRow, COL.END_DATE + 1).setValue(value); break;
       case 'broadcastNotes': sheet.getRange(sheetRow, COL.BROADCAST_NOTES + 1).setValue(value); break;
       case 'days':
-        value = normalizeDays_(value);
         sheet.getRange(sheetRow, COL.DAYS + 1).setValue(value);
         if (value) ensureDaysHeader_(sheet);
         break;
